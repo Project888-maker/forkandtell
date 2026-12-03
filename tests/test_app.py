@@ -69,7 +69,8 @@ def test_sessions_are_signed_and_expire_and_a_new_password_signs_everyone_out(mo
     monkeypatch.setenv("APP_SECRET", "test-secret")
     token = ft.issue_session()
     assert ft.valid_session(token)
-    assert not ft.valid_session(token[:-2] + "xx") and not ft.valid_session("") and not ft.valid_session(None)
+    forged = token[:-8] + ("A" if token[-8] != "A" else "B") + token[-7:]   # one changed character of the signature
+    assert not ft.valid_session(forged) and not ft.valid_session("") and not ft.valid_session(None)
     assert not ft.valid_session(ft.issue_session(ttl_seconds=-5))
     # Without APP_SECRET the key comes from the password: nothing is written to disk.
     monkeypatch.delenv("APP_SECRET")
