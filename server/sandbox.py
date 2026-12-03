@@ -57,6 +57,7 @@ _UP = f"(exec 3<>/dev/tcp/127.0.0.1/{PORT}) 2>/dev/null && echo up || echo down"
 
 class _Base:
     address = ""
+    env: dict[str, str] = {}   # the connected services' secrets, given to every command
 
     async def run(self, script: str, *, data: bytes | None = None, timeout: float = 120) -> tuple[int, str]:
         raise NotImplementedError
@@ -92,7 +93,7 @@ class Local(_Base):
 
     async def run(self, script, *, data=None, timeout=120):
         proc = await asyncio.create_subprocess_exec(
-            "bash", "-c", script, cwd=self.dir, start_new_session=True,
+            "bash", "-c", script, cwd=self.dir, start_new_session=True, env={**os.environ, **self.env},
             stdin=asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         try:
@@ -114,14 +115,14 @@ class Vercel(_Base):
 
     async def run(self, script, *, data=None, timeout=120):
         done = await self.box.run_command("bash", ["-c", f"exec 2>&1\n{script}"], capture_output=True,
-                                          kill_after=timeout, **({"input": data} if data is not None else {}))
+                                          kill_after=timeout, env=self.env or None, **({"input": data} if data is not None else {}))
         return done.returncode, (done.stdout or b"").decode("utf-8", "replace")
 
     async def _start(self, command: str) -> None:
         import subprocess
 
         # Started as its own command, so it outlives the call that started it.
-        await self.box.create_command("bash", ["-c", _serve_script(command) + " wait"],
+        await self.box.create_command("bash", ["-c", _serve_script(command) + " wait"], env=self.env or None,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

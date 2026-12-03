@@ -10,6 +10,7 @@ dependencies = [
     "python-dotenv==1.1.1",
     "psycopg[binary]>=3.2,<4",
     "vercel-sandbox>=1.3,<2",
+    "cryptography>=43",
 ]
 
 # Vercel: where the FastAPI app lives.

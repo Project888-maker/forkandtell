@@ -443,7 +443,8 @@ def test_the_agent_writes_runs_and_reports_in_its_sandbox(signed_in, monkeypatch
     assert (folder / "site" / "hello.txt").read_text() == "hello there\n" and not (tmp_path / "sandboxes" / "outside.txt").exists()
     # the model saw the system prompt, the request with its attachment, and then each result
     assert seen[0][0]["role"] == "system" and "uploads/menu.csv" in seen[0][1]["content"]
-    assert [m["role"] for m in seen[2][1:]] == ["user", "assistant", "tool", "tool", "assistant", "tool", "tool", "tool"]
+    assert [m["role"] for m in seen[2][1:]] == ["user", "assistant", "tool", "tool", "assistant", "tool", "tool", "tool", "user"]
+    assert "No services are connected" in seen[2][-1]["content"] and "Not connected: GitHub" in seen[2][-1]["content"]
     kept = signed_in.get(f"/api/projects/{made['id']}").json()
     assert kept["name"] == "Say hi" and len(kept["chat"]) == 9 and "_uploads" not in kept
     listed = signed_in.get("/api/projects").json()["projects"][0]
@@ -461,7 +462,7 @@ def test_a_cut_off_request_is_mended_before_the_next_one(signed_in, monkeypatch)
     seen, deltas = _scripted([("t", "Carrying on.")])
     monkeypatch.setattr(ft, "_agent_deltas", deltas)
     events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "more": True}))
-    assert events[-1]["done"] and seen[0][-1] == {"role": "tool", "tool_call_id": "a1", "content": "This was interrupted before it ran."}
+    assert events[-1]["done"] and seen[0][-2] == {"role": "tool", "tool_call_id": "a1", "content": "This was interrupted before it ran."}
     assert signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "nope", "text": "x"}).status_code == 400
     assert signed_in.post("/api/apps/abcdefabcdef/turn", json={"model": "fable-5.2", "text": "x"}).status_code == 404
 
@@ -485,7 +486,7 @@ def test_reading_in_parts_repeats_and_long_conversations(signed_in, monkeypatch,
     assert tails[4].endswith("(no output)\n[exit code: 0]") and "three times in a row" in tails[6] and "three times" not in tails[5]
     assert any("summarised" in e.get("note", "") for e in events) and events[-1]["done"]
     # the last answer was asked for with the notes in place of the older steps, and the whole conversation is still kept
-    assert "your own notes" in seen[-1][1]["content"] and "five lines" in seen[-1][1]["content"] and len(seen[-1]) <= 5
+    assert "your own notes" in seen[-1][1]["content"] and "five lines" in seen[-1][1]["content"] and len(seen[-1]) <= 6
     assert not any(m["role"] == "tool" and seen[-1][n - 1]["role"] == "user" for n, m in enumerate(seen[-1]) if n > 1)
     kept = signed_in.get(f"/api/projects/{made['id']}").json()
     assert kept["chat"][0]["content"] == "Five lines" and kept["memo"]["upto"] > 0
@@ -495,3 +496,67 @@ def test_a_preview_that_wanders_off_gets_a_note_not_the_sign_in_page(client):
     inside = client.get("/", headers={"Sec-Fetch-Dest": "iframe"})
     assert inside.status_code == 200 and "Press <b>Reload</b>" in inside.text and "Sign in" not in inside.text
     assert "Sign in" in client.get("/", headers={"Sec-Fetch-Dest": "document"}).text
+
+
+# ---------------------------------------------------------------- connectors
+
+def test_connecting_by_key_keeps_the_secret_out_of_sight(client, signed_in, tmp_path):
+    listed = {c["key"]: c for c in signed_in.get("/api/connectors").json()["connectors"]}
+    assert set(listed) >= {"github", "vercel", "postgres", "stripe", "custom"} and not any(c["connected"] for c in listed.values())
+    assert listed["github"]["kind"] == "oauth" and listed["github"]["available"] is False       # no GitHub app is set up in this test
+    assert signed_in.put("/api/connectors/stripe", json={"values": {"WRONG": "x"}}).status_code == 400
+    assert signed_in.put("/api/connectors/github", json={"values": {"GITHUB_TOKEN": "x"}}).status_code == 400
+    assert signed_in.put("/api/connectors/custom", json={"values": {"PATH": "/bin"}}).status_code == 400
+    after = signed_in.put("/api/connectors/stripe", json={"values": {"STRIPE_SECRET_KEY": "sk_test_abc123456789"}})
+    assert {c["key"]: c["connected"] for c in after.json()["connectors"]}["stripe"] is True
+    signed_in.put("/api/connectors/custom", json={"values": {"MAPS_API_KEY": "maps-123456789"}})
+    signed_in.put("/api/connectors/custom", json={"values": {"OTHER_KEY": "other-123456789"}})
+    custom = {c["key"]: c for c in signed_in.get("/api/connectors").json()["connectors"]}["custom"]
+    assert custom["names"] == ["MAPS_API_KEY", "OTHER_KEY"]
+    # nothing the page is sent, and nothing kept on disk, holds a secret in the clear
+    assert "sk_test_abc" not in signed_in.get("/api/connectors").text
+    assert "sk_test_abc" not in (tmp_path / "settings.json").read_text() if (tmp_path / "settings.json").exists() else True
+    assert ft.connectors.environment(ft._connected(), ft._secret()) == {
+        "STRIPE_SECRET_KEY": "sk_test_abc123456789", "MAPS_API_KEY": "maps-123456789", "OTHER_KEY": "other-123456789"}
+    assert signed_in.delete("/api/connectors/stripe").status_code == 200 and "STRIPE_SECRET_KEY" not in ft.connectors.environment(ft._connected(), ft._secret())
+    signed_in.post("/logout")
+    assert client.get("/api/connectors").status_code == 401 and client.put("/api/connectors/stripe", json={}).status_code == 401
+
+
+def test_connecting_github_goes_there_and_comes_back_connected(signed_in, monkeypatch):
+    assert signed_in.get("/connect/github", follow_redirects=False).headers["location"] == "/#connectors/github-not-set-up"
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "client-1")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "hush")
+    gone = signed_in.get("/connect/github", follow_redirects=False)
+    where = gone.headers["location"]
+    assert where.startswith("https://github.com/login/oauth/authorize?client_id=client-1") and "scope=repo" in where
+    assert "redirect_uri=http%3A%2F%2Ftestserver%2Fconnect%2Fgithub%2Fcallback" in where
+    state = where.split("state=")[1].split("&")[0]
+
+    async def token(code, redirect_uri):
+        assert code == "the-code"
+        return "gho_secret_token_123", "octo"
+
+    monkeypatch.setattr(ft, "_github_token", token)
+    # a callback with a state that was not ours changes nothing
+    assert signed_in.get("/connect/github/callback?code=the-code&state=forged", follow_redirects=False).headers["location"] == "/#connectors/github-failed"
+    signed_in.cookies.set("ft_oauth", state)
+    assert signed_in.get(f"/connect/github/callback?code=the-code&state={state}", follow_redirects=False).headers["location"] == "/#connectors/github-connected"
+    github = {c["key"]: c for c in signed_in.get("/api/connectors").json()["connectors"]}["github"]
+    assert github["connected"] and github["label"] == "@octo" and github["available"]
+    assert "gho_secret" not in signed_in.get("/api/connectors").text
+
+
+def test_the_agent_gets_what_is_connected_and_never_sees_it_printed(signed_in, monkeypatch):
+    monkeypatch.setenv("SANDBOX", "local")
+    ft._set_connector("github", {"values": ft.connectors.seal({"GITHUB_TOKEN": "gho_secret_token_123", "GITHUB_USER": "octo"}, ft._secret()), "label": "@octo"})
+    seen, deltas = _scripted([("tool", "bash", {"command": "echo token=$GITHUB_TOKEN user=$GITHUB_USER; git config --global user.name"})], [("t", "Done.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    monkeypatch.setenv("HOME", str(ft._data()))          # so the test's git settings stay in the test folder
+    made = signed_in.post("/api/apps").json()
+    events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "text": "Push it"}))
+    tail = [e["result"]["tail"] for e in events if "result" in e][0]
+    assert "token=[GITHUB_TOKEN]" in tail and "user=octo" in tail and "gho_secret" not in json.dumps(events)
+    note = seen[0][-1]["content"]
+    assert "GitHub: git clone, pull and push to github.com work as @octo" in note and "Not connected: Vercel" in note
+    assert "gho_secret" not in json.dumps(seen) and "gho_secret" not in json.dumps(signed_in.get(f"/api/projects/{made['id']}").json())
