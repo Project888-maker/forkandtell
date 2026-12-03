@@ -489,3 +489,9 @@ def test_reading_in_parts_repeats_and_long_conversations(signed_in, monkeypatch,
     assert not any(m["role"] == "tool" and seen[-1][n - 1]["role"] == "user" for n, m in enumerate(seen[-1]) if n > 1)
     kept = signed_in.get(f"/api/projects/{made['id']}").json()
     assert kept["chat"][0]["content"] == "Five lines" and kept["memo"]["upto"] > 0
+
+
+def test_a_preview_that_wanders_off_gets_a_note_not_the_sign_in_page(client):
+    inside = client.get("/", headers={"Sec-Fetch-Dest": "iframe"})
+    assert inside.status_code == 200 and "Press <b>Reload</b>" in inside.text and "Sign in" not in inside.text
+    assert "Sign in" in client.get("/", headers={"Sec-Fetch-Dest": "document"}).text

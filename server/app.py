@@ -176,6 +176,13 @@ def _page(name: str, status: int = 200) -> HTMLResponse:
 
 @app.get("/")
 async def home(request: Request):
+    if request.headers.get("sec-fetch-dest") in ("iframe", "frame"):
+        # A build in the preview tried to go to another page (a script changed the address). There is nothing
+        # to go to, so say so, instead of showing this app's own sign-in page inside the preview.
+        return HTMLResponse("<!doctype html><meta charset=utf-8><body style='margin:0;display:grid;place-items:center;height:100vh;"
+                            "font:14px/1.6 system-ui,sans-serif;color:#555;background:#fafafa;text-align:center;padding:24px'>"
+                            "<p>The build tried to open another page, and a preview has only one.<br>Press <b>Reload</b> above to bring it back.</p>",
+                            headers={"Cache-Control": "no-store"})
     return _page("index.html" if _signed_in(request) else "login.html")
 
 
