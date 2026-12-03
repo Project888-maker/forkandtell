@@ -911,6 +911,7 @@ async def _agent(project: dict, served: str, headers):
                 await box.run(connectors.GIT_SETUP, timeout=20)
             for upload in project.pop("_uploads", []):
                 await box.write(f"uploads/{upload[0]}", upload[1])
+            yield _line(note="Sandbox ready")
         except Exception as exc:
             logger.error("the sandbox of %s could not be opened: %s", project["id"], str(exc)[:600])
             # The reason goes to the page as well: whoever is signed in runs this workspace, and it is what they need to fix it.
@@ -938,6 +939,7 @@ async def _agent(project: dict, served: str, headers):
                         "changed files by themselves; call preview again only if this one needs a restart. Never start a server with bash.")
             messages.append({"role": "user", "content": f"(A note from the tool, not the person.\n{now})"})
             text, calls, finish = "", {}, ""
+            yield _line(thinking=True)   # the model has been asked: the page shows that it is thinking until its first word
             for attempt in range(MODEL_TRIES):
                 try:
                     async for event in _agent_deltas(served, messages + ([{"role": "user", "content": HURRY}] if attempt else [])):

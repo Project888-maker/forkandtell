@@ -570,19 +570,21 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     if (res.status === 401) { location.reload(); throw { code: 'session_expired' }; }
     if (!res.ok) throw { code: res.status === 503 ? 'unavailable' : 'upstream_error' };
     const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', got = 0;
-    const fresh = () => { if (ui.closed) { ui.cur = {}; ui.order = []; ui.next = 0; ui.closed = false; } if (ui.mind) { ui.mind.remove(); ui.mind = null; } };
+    const fresh = () => { if (ui.closed) { ui.cur = {}; ui.order = []; ui.next = 0; ui.closed = false; } if (ui.mind) { ui.mind.remove(); ui.mind = null; } thought(); };
+    const thought = () => { if (!ui.wait) return; const secs = Math.round((Date.now() - ui.waitFrom) / 1000); if (secs >= 4) tool(ui.wait, 'Think', '', `${secs}s`).className = 'done'; else ui.wait.remove(); ui.wait = null; };
     try { for (;;) { const r = await reader.read(); if (r.done) break; buf += dec.decode(r.value, { stream: true }); const rows = buf.split('\n'); buf = rows.pop();
       for (const row of rows) { if (!row.trim()) continue; let m; try { m = JSON.parse(row); } catch (e) { continue; } got++;
-        if (m.note) logLine(log, String(m.note), 'sub');
-        else if (m.r) { if (!ui.mind) ui.mind = logLine(log, '', 'mind'); ui.think = (ui.think + m.r).slice(-600); ui.mind.textContent = ui.think.replace(/\*\*+/g, ' · ').replace(/\s+/g, ' ').slice(-240); }
+        if (m.thinking) { thought(); ui.wait = tool(logLine(log, '', 'now'), 'Think'); ui.waitFrom = Date.now(); }
+        else if (m.note) { if (ui.wait) { const li = el('li', 'sub', String(m.note)); ui.wait.before(li); } else logLine(log, String(m.note), 'sub'); }
+        else if (m.r) { if (!ui.mind) { ui.mind = el('li', 'mind'); if (ui.wait) ui.wait.after(ui.mind); else log.appendChild(ui.mind); } ui.think = (ui.think + m.r).slice(-600); ui.mind.textContent = ui.think.replace(/\*\*+/g, ' · ').replace(/\s+/g, ' ').slice(-240); }
         else if (m.t) { fresh(); ui.think = ''; if (!ui.say) ui.say = logLine(log, '', 'say'); ui.say.textContent += m.t; $('thread').scrollTop = $('thread').scrollHeight; }
         else if (m.calling) { fresh(); ui.say = null; ui.think = ''; const c = m.calling; if (!ui.cur[c.i]) { ui.cur[c.i] = logLine(log, '', 'now'); ui.order.push(c.i); }
           tool(ui.cur[c.i], TOOL[c.name] || c.name || '…', '', c.name === 'write_file' && c.n > 400 ? `${(c.n / 1000).toFixed(1)}k characters` : ''); }
         else if (m.call) { const li = ui.cur[ui.order[ui.next++]] || logLine(log, '', 'now'); tool(li, TOOL[m.call.name] || m.call.name, m.call.arg); ui.byId[m.call.id] = li; li.dataset.tool = m.call.name; }
         else if (m.result) { const li = ui.byId[m.result.id]; ui.closed = true; if (li) { li.className = m.result.ok ? 'done' : 'warn'; if (m.result.secs >= 3) li.append(el('span', 'arg', ` ${m.result.secs}s`)); if (!m.result.ok) li.appendChild(el('pre', '', String(m.result.tail).slice(-500))); }
           if (m.preview) { p.preview = m.preview; p.up = true; $('appframe').dataset.url = ''; paintStage(); pane('preview'); } }
-        else if (m.error) throw { code: String(m.error), why: m.why ? String(m.why) : '' };
-        else if (m.done) { if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } return !!m.more; } } } }
+        else if (m.error) { if (ui.wait) { ui.wait.className = 'warn'; ui.wait = null; } throw { code: String(m.error), why: m.why ? String(m.why) : '' }; }
+        else if (m.done) { thought(); if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } return !!m.more; } } } }
     catch (e) { if (e && e.code) throw e; throw { code: S.ctl.signal.aborted ? 'cancelled' : 'upstream_error' }; }
     // The stream ended without its closing line: the server's time for one request ran out. The work so far is kept.
     if (!got) throw { code: 'upstream_error' }; return true;
@@ -593,8 +595,9 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     if (!S.project) S.project = { id: '', kind: 'app', name: text.slice(0, 40), versions: [], turnEls: [], preview: '', up: false };
     const p = S.project, turn = el('div', 'turn'), log = el('ol', 'log'), said = el('div', 'you', text); if (names.length) said.append(el('small', '', `attached: ${names.join(', ')}`)); turn.append(said, log);
     S.busy = true; S.ctl = new AbortController(); S.tab = 'preview'; paintBuild(); paintThread(turn); $('idea').value = ''; $('change').value = '';
-    const began = Date.now(), spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏', ui = { cur: {}, order: [], next: 0, closed: false, byId: {}, say: null, mind: null, think: '' };
-    const tick = setInterval(() => { const ms = Date.now() - began, st = $('status'); st.textContent = ''; st.append(el('b', '', spin[Math.floor(ms / 120) % spin.length]), ` ${label(S.model)} · ${clock(ms)} · esc to stop`); }, 120);
+    const began = Date.now(), spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏', ui = { cur: {}, order: [], next: 0, closed: false, byId: {}, say: null, mind: null, think: '', wait: null, waitFrom: 0 };
+    const tick = setInterval(() => { const ms = Date.now() - began, st = $('status'); st.textContent = ''; st.append(el('b', '', spin[Math.floor(ms / 120) % spin.length]), ` ${label(S.model)} · ${clock(ms)} · esc to stop`);
+      if (ui.wait) tool(ui.wait, 'Think', '', clock(Date.now() - ui.waitFrom)); }, 120);
     try {
       if (!p.id) { p.id = (await api('apps', 'POST', {})).id; history.replaceState(null, '', `#p/${p.id}`); }
       let body = { model: S.model, text, images: att.images, files: att.files }, more = true;
@@ -606,7 +609,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
       if (e && e.why) logLine(log, e.why, 'sub');
       if (!p.id) { S.project = null; $('idea').value = text; }
     }
-    clearInterval(tick); S.busy = false; if (ui.mind) ui.mind.remove();
+    clearInterval(tick); S.busy = false; if (ui.mind) ui.mind.remove(); if (ui.wait) { if (ui.wait.className === 'now') ui.wait.className = 'warn'; ui.wait = null; }
     if (S.project === p) { p.turnEls.push(turn); paintBuild(); paintThread(); } loadSessions();
   }
   const submit = (text) => { if (heard) heard.stop(); return submitNow(text); };
