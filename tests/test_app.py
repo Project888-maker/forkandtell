@@ -410,7 +410,9 @@ def test_the_agent_writes_runs_and_reports_in_its_sandbox(signed_in, monkeypatch
     seen, deltas = _scripted(
         [("t", "Writing it."), ("tool", "write_file", {"path": "site/hello.txt", "content": "hi there\n"}),
          ("tool", "write_file", {"path": "../outside.txt", "content": "no"})],
-        [("tool", "bash", {"command": "cat site/hello.txt uploads/menu.csv && exit 3"})],
+        [("tool", "edit_file", {"path": "site/hello.txt", "old": "hi", "new": "hello"}),
+         ("tool", "edit_file", {"path": "site/hello.txt", "old": "nothing like it", "new": "x"}),
+         ("tool", "bash", {"command": "cat site/hello.txt uploads/menu.csv && exit 3"})],
         [("t", "Done: one file.")])
     monkeypatch.setattr(ft, "_agent_deltas", deltas)
     made = signed_in.post("/api/apps").json()
@@ -420,18 +422,22 @@ def test_the_agent_writes_runs_and_reports_in_its_sandbox(signed_in, monkeypatch
     assert "".join(e.get("t", "") for e in events) == "Writing it.Done: one file."
     calls = [e["call"] for e in events if "call" in e]
     assert [(c["name"], c["arg"]) for c in calls] == [("write_file", "site/hello.txt"), ("write_file", "../outside.txt"),
+                                                      ("edit_file", "site/hello.txt"), ("edit_file", "site/hello.txt"),
                                                       ("bash", "cat site/hello.txt uploads/menu.csv && exit 3")]
     results = [e["result"] for e in events if "result" in e]
-    assert [r["ok"] for r in results] == [True, False, False]          # a path outside the folder is refused; exit 3 is a failure
-    assert "hi there" in results[2]["tail"] and "tea,2" in results[2]["tail"] and "exit 3" in results[2]["tail"]
+    # a path outside the folder is refused; an edit needs its old text to be there; exit 3 is a failure
+    assert [r["ok"] for r in results] == [True, False, True, False, False]
+    assert "not in site/hello.txt" in results[3]["tail"]
+    results = results[2:]
+    assert "hello there" in results[2]["tail"] and "tea,2" in results[2]["tail"] and "exit 3" in results[2]["tail"]
     assert events[-1] == {"done": True, "more": False, "preview": ""}
     folder = tmp_path / "sandboxes" / made["sandbox"]
-    assert (folder / "site" / "hello.txt").read_text() == "hi there\n" and not (tmp_path / "sandboxes" / "outside.txt").exists()
+    assert (folder / "site" / "hello.txt").read_text() == "hello there\n" and not (tmp_path / "sandboxes" / "outside.txt").exists()
     # the model saw the system prompt, the request with its attachment, and then each result
     assert seen[0][0]["role"] == "system" and "uploads/menu.csv" in seen[0][1]["content"]
-    assert [m["role"] for m in seen[2][1:]] == ["user", "assistant", "tool", "tool", "assistant", "tool"]
+    assert [m["role"] for m in seen[2][1:]] == ["user", "assistant", "tool", "tool", "assistant", "tool", "tool", "tool"]
     kept = signed_in.get(f"/api/projects/{made['id']}").json()
-    assert kept["name"] == "Say hi" and len(kept["chat"]) == 7 and "_uploads" not in kept
+    assert kept["name"] == "Say hi" and len(kept["chat"]) == 9 and "_uploads" not in kept
     listed = signed_in.get("/api/projects").json()["projects"][0]
     assert listed["kind"] == "app" and listed["versions"] == 1 and listed["first"].startswith("Say hi")
     assert signed_in.delete(f"/api/projects/{made['id']}").status_code == 200 and not folder.exists()

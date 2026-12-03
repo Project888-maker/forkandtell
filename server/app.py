@@ -574,7 +574,8 @@ You work in a Linux sandbox that belongs to this project. Your working folder is
 Tools:
 - bash: run a shell command in the project folder and see its output. A command must end on its own: never start a server or a watcher with bash, and always pass the flags that stop a tool from asking questions (--yes, -y).
 - write_file: create or replace one file with its whole content. Write real, complete files; several small files beat one huge one, and no file should pass about 400 lines.
-- read_file: read a file.
+- edit_file: replace one exact piece of a file with new text. Use it for changes to a file that exists; rewrite a whole file only when most of it changes.
+- read_file: read a file. Read a file before you edit it unless you wrote it in this conversation.
 - preview: start the app's server in the background and get the address the person sees it at. The server must listen on port {sandbox.PORT} on 0.0.0.0. Calling it again restarts it with the new command.
 
 How to work:
@@ -593,6 +594,8 @@ TOOLS = [{"type": "function", "function": {"name": name, "description": does, "p
     for name, does, fields in (
         ("bash", "Run a shell command in the project folder. It must end on its own within two minutes.", {"command": "The command."}),
         ("write_file", "Create or replace a file with its whole content.", {"path": "Path inside the project folder.", "content": "The whole file."}),
+        ("edit_file", "Change part of a file: replace one exact piece of text with another. Prefer this to rewriting a file you only need to change a little.",
+         {"path": "Path inside the project folder.", "old": "The exact text to replace, with enough of the lines around it to occur only once.", "new": "The text to put in its place."}),
         ("read_file", "Read a file.", {"path": "Path inside the project folder."}),
         ("preview", f"Start (or restart) the app's server in the background. It must listen on port {sandbox.PORT}.", {"command": "The command that starts the server."}),
     )]
@@ -694,6 +697,19 @@ async def _do(box, project: dict, name: str, args: dict) -> tuple[bool, str]:
             return False, "bash needs a command."
         code, out = await box.run(command, timeout=120)
         return code == 0, f"exit {code}\n{sandbox.clip(out)}"
+    if name == "edit_file":
+        path, old, new = _inside(args.get("path")), args.get("old"), args.get("new")
+        if not path or not isinstance(old, str) or not old or not isinstance(new, str):
+            return False, "edit_file needs a path inside the project folder, the old text and the new text."
+        code, text = await box.run(f"cat -- {shlex.quote(path)}", timeout=30)
+        if code != 0:
+            return False, f"{path} could not be read: {text[:300]}"
+        found = text.count(old)
+        if found != 1:
+            return False, (f"The old text is not in {path}. Read the file and copy the text exactly, spaces included." if not found
+                           else f"The old text occurs {found} times in {path}. Include more of the lines around it so it occurs once.")
+        code, out = await box.write(path, text.replace(old, new).encode())
+        return code == 0, f"Changed {path}." if code == 0 else f"exit {code}\n{out[:500]}"
     if name in ("write_file", "read_file"):
         path = _inside(args.get("path"))
         if not path:

@@ -538,7 +538,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   }
 
   // ---------------------------------------------------------------- app projects: the agent at work in a sandbox
-  const TOOL = { bash: 'Bash', write_file: 'Write', read_file: 'Read', preview: 'Preview' };
+  const TOOL = { bash: 'Bash', write_file: 'Write', edit_file: 'Edit', read_file: 'Read', preview: 'Preview' };
   const brief = (a) => String(a.command || a.path || '').replace(/\s+/g, ' ').slice(0, 160);
   // A saved conversation, drawn the way it looked while it happened.
   function chatEls(chat) {
@@ -547,7 +547,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
       if (m.role === 'user') { const turn = el('div', 'turn'); log = el('ol', 'log'); turn.append(el('div', 'you', String(m.content).replace(/\n\n\(Attached, saved in the uploads folder: [^)]*\)$/, '')), log); els.push(turn); }
       else if (m.role === 'assistant' && log) { if (m.content) log.appendChild(el('li', 'say', m.content));
         (m.tool_calls || []).forEach((c) => { let a = {}; try { a = JSON.parse(c.function.arguments); } catch (e) {} const li = tool(el('li', 'done'), TOOL[c.function.name] || c.function.name, brief(a)); log.appendChild(li); byId[c.id] = li; }); }
-      else if (m.role === 'tool' && byId[m.tool_call_id] && /^(exit [1-9]|Nothing answered|The sandbox could not|Your call was cut off|This was interrupted)/.test(m.content || '')) byId[m.tool_call_id].className = 'warn';
+      else if (m.role === 'tool' && byId[m.tool_call_id] && /^(exit [1-9]|Nothing answered|The sandbox could not|Your call was cut off|This was interrupted|The old text)/.test(m.content || '')) byId[m.tool_call_id].className = 'warn';
     });
     return els;
   }
