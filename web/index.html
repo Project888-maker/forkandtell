@@ -87,6 +87,18 @@ button { cursor: pointer; background: none; border: 0; padding: 0 }
 select { height: 28px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); padding: 0 6px; max-width: 100%; font: 500 12px/1 var(--mono) }
 .status { font: 400 11.5px/1 var(--mono); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 } .status b { color: var(--accent); font-weight: 500 }
 
+/* attachments and the command menu */
+.plus { width: 28px; height: 28px; flex: none; border-radius: 6px; border: 1px solid var(--line); font: 400 16px/1 var(--mono); color: var(--dim) } .plus:hover { color: var(--ink); border-color: var(--line-2) }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 10px 0 } .chips:empty { display: none }
+.att { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px; border: 1px solid var(--line); border-radius: 6px; font: 400 11.5px/1 var(--mono); color: var(--dim); max-width: 220px }
+.att img { width: 20px; height: 20px; object-fit: cover; border-radius: 3px; background: var(--raise) } .att span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.att button { width: 18px; height: 18px; border-radius: 4px; color: var(--faint); font: 400 13px/18px var(--mono) } .att button:hover { color: var(--err) }
+.prompt.drop { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft) }
+.pop { position: fixed; z-index: 70; width: min(400px, calc(100vw - 24px)); max-height: min(340px, 60vh); overflow-y: auto; background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px; padding: 4px; box-shadow: 0 16px 48px -16px rgba(0, 0, 0, .7); font: 400 12.5px/1.4 var(--mono) }
+.pop button { display: grid; grid-template-columns: minmax(96px, auto) minmax(0, 1fr); gap: 14px; width: 100%; text-align: left; padding: 7px 9px; border-radius: 6px; color: var(--ink) }
+.pop button span { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .pop button:hover, .pop button[aria-selected="true"] { background: var(--raise) }
+.you small { display: block; margin-top: 4px; color: var(--faint); font-size: 11.5px }
+
 /* work */
 .work { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(340px, 46%) minmax(0, 1fr) }
 .chat { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line) }
@@ -193,8 +205,9 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
         <div class="hello" id="hello"></div>
         <h1>What do you want to build?</h1>
         <form class="prompt" id="c1">
+          <div class="chips" data-chips></div>
           <div class="in"><textarea id="idea" aria-label="What do you want to build?" placeholder="A habit tracker for three daily habits, with streaks"></textarea></div>
-          <div class="row"><select id="model1" aria-label="Model"></select><span class="status">⏎ build · shift+⏎ new line</span><div class="grow"></div><button class="btn primary" id="go1">Build</button></div>
+          <div class="row"><button class="plus" type="button" data-plus aria-label="Add files, or see the commands">+</button><select id="model1" aria-label="Model"></select><span class="status">⏎ build · / commands · drop or paste files</span><div class="grow"></div><button class="btn primary" id="go1">Build</button></div>
         </form>
         <div class="ideas" id="ideas"></div>
         <p class="fine">Builds are single-page web apps with a real toolkit: a design framework, icons, fonts, charts, maps, animation and photos. Not yet: accounts, payments, saved data, live data from other services.</p>
@@ -206,8 +219,9 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
           <div class="thread" id="thread" aria-live="polite"></div>
           <div class="dock">
             <form class="prompt" id="c2">
-              <div class="in"><textarea id="change" aria-label="Ask for a change" placeholder="Ask for a change"></textarea></div>
-              <div class="row"><select id="model2" aria-label="Model"></select><span class="status" id="status"></span><div class="grow"></div><button class="btn ghost" id="stop" type="button" hidden>Stop</button><button class="btn primary" id="go2">Send</button></div>
+              <div class="chips" data-chips></div>
+              <div class="in"><textarea id="change" aria-label="Ask for a change" placeholder="Ask for a change, or type / for commands"></textarea></div>
+              <div class="row"><button class="plus" type="button" data-plus aria-label="Add files, or see the commands">+</button><select id="model2" aria-label="Model"></select><span class="status" id="status"></span><div class="grow"></div><button class="btn ghost" id="stop" type="button" hidden>Stop</button><button class="btn primary" id="go2">Send</button></div>
             </form>
             <div class="readonly" id="readonly" hidden><span>Read-only: this is how it was made. Fork it to build on it.</span><button class="btn primary" id="fork" type="button">Fork</button></div>
           </div>
@@ -238,6 +252,8 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
     </div></section>
   </div>
 </div>
+<input type="file" id="pick" multiple hidden accept="image/*,.txt,.md,.csv,.json,.html,.css,.js,.ts,.py,.xml,.yaml,.yml">
+<div class="pop" id="pop" role="listbox" hidden></div>
 <div class="toast" id="toast" role="status"></div>
 
 <script>
@@ -259,7 +275,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
   }
   // One piece of writing, streamed. Rejects with {code, text?}: text is what arrived before it broke.
   async function ask(input, o) {
-    let res; try { res = await fetch('api/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: S.model, input, quick: !!o.quick }), signal: o.signal }); }
+    let res; try { res = await fetch('api/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: S.model, input, quick: !!o.quick, images: o.images || [] }), signal: o.signal }); }
     catch (e) { throw { code: o.signal && o.signal.aborted ? 'cancelled' : 'upstream_error' }; }
     if (res.status === 401) { location.reload(); throw { code: 'session_expired' }; }
     if (!res.ok) throw { code: res.status === 503 ? 'unavailable' : 'upstream_error' };
@@ -311,7 +327,9 @@ Quality bar: this should look and feel like a finished product made by a careful
   const IDEAS = ['A habit tracker for three daily habits, with streaks', 'A mortgage calculator with a payoff chart', 'A kanban board with three columns I can drag between', 'A travel search page for flights and hotels, with filters', 'Flashcards to learn 20 Italian words', 'A night flight over a 3D city of blocks'];
   // A build reports any error to this page from inside its locked frame.
   const HOOK = '<script>onerror=function(m,s,l){parent.postMessage({ft:"error",m:String(m),l:l},"*")};addEventListener("unhandledrejection",function(e){parent.postMessage({ft:"error",m:String(e.reason)},"*")})<\/script>';
-  const wrap = (code) => { const at = code.search(/<head[^>]*>/i); if (at < 0) return code.replace(/<html[^>]*>|^/i, (m) => m + HOOK); const end = code.indexOf('>', at) + 1; return code.slice(0, end) + HOOK + code.slice(end); };
+  // A build names an attached picture as asset:NAME; when it runs here, the picture itself is put in its place.
+  const withAssets = (code) => { const a = (S.project && S.project.assets) || {}; for (const name of Object.keys(a).sort((x, y) => y.length - x.length)) code = code.split(`asset:${name}`).join(a[name]); return code; };
+  const wrap = (raw) => { const code = withAssets(raw); const at = code.search(/<head[^>]*>/i); if (at < 0) return code.replace(/<html[^>]*>|^/i, (m) => m + HOOK); const end = code.indexOf('>', at) + 1; return code.slice(0, end) + HOOK + code.slice(end); };
   function extract(out) { const text = out.replace(/```(?:html)?/gi, '').trimEnd(), from = text.search(/<!doctype html|<html/i), to = text.toLowerCase().lastIndexOf('</html>');
     if (from < 0) return ''; if (to > from) return text.slice(from, to + 7); return /<\/(script|body)>$/i.test(text) ? `${text.slice(from)}</body></html>`.replace(/<\/body><\/body>/i, '</body>') : ''; }
   const nameOf = (code) => ((code.match(/<title>([^<]{1,40})<\/title>/i) || [])[1] || 'Untitled').trim();
@@ -360,7 +378,7 @@ Quality bar: this should look and feel like a finished product made by a careful
   }
   function paintThread(liveTurn) {
     const t = $('thread'); t.textContent = '';
-    (S.project ? S.project.versions : []).forEach((v, i) => { const turn = el('div', 'turn'); turn.append(el('div', 'you', v.say)); if (v.logEl) turn.append(v.logEl); if (v.kitEl) turn.append(v.kitEl); turn.append(resultRow(i)); t.appendChild(turn); });
+    (S.project ? S.project.versions : []).forEach((v, i) => { const turn = el('div', 'turn'); const you = el('div', 'you', v.say); if (v.att && v.att.length) you.append(el('small', '', `attached: ${v.att.join(', ')}`)); turn.append(you); if (v.logEl) turn.append(v.logEl); if (v.kitEl) turn.append(v.kitEl); turn.append(resultRow(i)); t.appendChild(turn); });
     if (liveTurn) t.appendChild(liveTurn);
     t.scrollTop = t.scrollHeight;
   }
@@ -376,7 +394,7 @@ Quality bar: this should look and feel like a finished product made by a careful
     if (mine && p.id) $('publish').textContent = p.published ? 'Unpublish' : 'Publish';
     $('c2').hidden = S.readonly; $('readonly').hidden = !S.readonly;
     $('go2').disabled = S.busy; $('go1').disabled = S.busy; $('stop').hidden = !S.busy;
-    if (!S.busy) $('status').textContent = '⏎ send · shift+⏎ new line';
+    if (!S.busy) $('status').textContent = '⏎ send · / commands · drop or paste files';
   }
   function paintBuild() { const has = !!(S.project && (S.project.versions.length || S.busy)); $('start').hidden = has; $('work').hidden = !has; paintTop(); paintStage(); paintSessions(); }
 
@@ -384,7 +402,7 @@ Quality bar: this should look and feel like a finished product made by a careful
   function paintSessions() {
     const box = $('sessions'); box.textContent = '';
     const cur = S.project && !S.readonly ? S.project.id : '';
-    if (S.busy && S.project && !S.project.id) { const b = el('div', 'sess busy'); b.setAttribute('aria-current', 'true'); b.append(el('i'), el('span', '', 'New build'), el('span')); box.appendChild(b); }
+    if (S.busy && S.project && !S.project.id) { const b = el('div', 'sess busy'); b.tabIndex = 0; b.setAttribute('role', 'button'); b.setAttribute('aria-current', 'true'); b.title = 'A build is running. Open it.'; b.append(el('i'), el('span', '', 'Building…'), el('span')); b.onclick = () => go('build'); b.onkeydown = (e) => { if (e.key === 'Enter') go('build'); }; box.appendChild(b); }
     S.sessions.forEach((p) => { const row = el('div', `sess${p.live ? ' live' : ''}${S.busy && p.id === cur ? ' busy' : ''}`); row.tabIndex = 0; row.setAttribute('role', 'button'); row.setAttribute('aria-current', p.id === cur); row.title = `${p.name} · ${p.versions} version${p.versions === 1 ? '' : 's'} · ${ago(p.updated)}`;
       const x = el('button', 'x', '×'); x.type = 'button'; x.setAttribute('aria-label', `Delete ${p.name}`);
       x.onclick = async (e) => { e.stopPropagation(); if (!x.classList.contains('sure')) { x.classList.add('sure'); x.textContent = 'delete?'; setTimeout(() => { x.classList.remove('sure'); x.textContent = '×'; }, 3000); return; }
@@ -399,12 +417,12 @@ Quality bar: this should look and feel like a finished product made by a careful
   const tool = (li, name, arg, tail) => { li.textContent = ''; li.append(el('b', '', name)); if (arg) li.append(el('span', 'arg', `(${arg})`)); if (tail) li.append(` ${tail}`); return li; };
   // One piece of writing, with recovery: a cut-off or dropped answer is carried on from where it stopped, and an
   // empty one is asked for again, smaller. Each is tried once or twice, never in a loop.
-  async function writeCode(input, log, live, seen) {
+  async function writeCode(input, log, live, seen, images) {
     let out = '', extra = '', lighter = false;
     for (let part = 0; part < 4; part++) {
       const prompt = extra + (part === 0 ? input : `${input}\n\nYou were cut off. This is what you have written so far:\n\n${out}\n\nContinue from exactly where it stops. Reply with only the rest of the document, starting with the very next character. Repeat nothing, explain nothing.`);
       const base = out, t0 = Date.now(); let started = false, res, mind = null;
-      try { res = await ask(prompt, { signal: S.ctl.signal, onNote: (n) => logLine(log, n, 'warn'),
+      try { res = await ask(prompt, { signal: S.ctl.signal, images: part === 0 ? images : [], onNote: (n) => logLine(log, n, 'warn'),
         // Some models share their reasoning as they go: the newest of it hangs under the thinking step.
         onThink: (all) => { if (started) return; if (!mind) { mind = el('li', 'mind'); live.think.after(mind); } mind.textContent = all.replace(/\*\*+/g, ' · ').replace(/\s+/g, ' ').replace(/^[ ·]+|[ ·]+$/g, '').slice(-240); },
         onText: (text) => {
@@ -441,9 +459,19 @@ Quality bar: this should look and feel like a finished product made by a careful
     if (!S.project) S.project = { id: '', name: 'Untitled', versions: [], live: null, published: false };
     const p = S.project, first = !p.versions.length, had = p.versions.map((v, i) => `${i + 1}. ${v.say}`).join('\n');
     let input = first ? `${RULES}\n\nBuild this: ${text}` : `${RULES}\n\nThis is the current build:\n\n${latest().code}\n\nWhat the person asked for so far:\n${had}\n\nTheir new request: ${text}\n\nReply with the complete updated HTML document.`;
+    // What was attached to this prompt: pictures the model looks at and the build may show, and files it reads.
+    const att = { images: pend.images.splice(0), files: pend.files.splice(0) }, sees = !!(S.models.find((m) => m.key === S.model) || {}).vision; paintChips();
+    p.assets = p.assets || {};
+    att.images = att.images.filter((i) => Object.keys(p.assets).length < 6 || i.name in p.assets ? (p.assets[i.name] = i.url, true) : (toast('A build can hold six pictures. The rest were left out.'), false));
+    if (att.files.length) input += `\n\nAttached files:\n${att.files.map((f) => `--- ${f.name} ---\n${f.text}`).join('\n\n')}`;
+    if (Object.keys(p.assets).length) input += `\n\nPictures the build can show: ${Object.keys(p.assets).map((n) => `asset:${n}`).join(', ')}. To show one, use exactly that address as the src (or in a CSS url()); the tool puts the real picture in its place. Use no other address for them.`;
+    if (att.images.length && sees) input += `\nYou can see the pictures attached just now (${att.images.map((i) => i.name).join(', ')}), in that order. If one is a screenshot or a sketch of what they want, treat it as the design reference and match it closely. If one is content (a logo, a photo, a product), place it in the build.`;
+    const said = el('div', 'you', text), names = [...att.images, ...att.files].map((a) => a.name); if (names.length) said.append(el('small', '', `attached: ${names.join(', ')}`));
     S.busy = true; S.ctl = new AbortController(); S.viewing = -1; S.tab = 'code';
-    const turn = el('div', 'turn'), log = el('ol', 'log'); turn.append(el('div', 'you', text), log); let kit = null;
+    const turn = el('div', 'turn'), log = el('ol', 'log'); turn.append(said, log); let kit = null;
     paintBuild(); paintThread(turn); $('idea').value = ''; $('change').value = ''; codeEl.textContent = '';
+    if (att.images.length) { const li = logLine(log, '', sees ? 'done' : 'warn'); if (sees) tool(li, 'Read', att.images.map((i) => i.name).join(', ')); else li.textContent = `${label(S.model)} cannot look at pictures: it only knows their names. Pick another model to have it see them.`; }
+    if (att.files.length) tool(logLine(log, '', 'done'), 'Read', att.files.map((f) => f.name).join(', '));
     const live = { think: tool(logLine(log, '', 'now'), 'Think'), write: null, fns: null, names: [] }, seen = new Set(), began = Date.now(), spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
     const tick = setInterval(() => { const ms = Date.now() - began, st = $('status'); st.textContent = ''; st.append(el('b', '', spin[Math.floor(ms / 120) % spin.length]), ` ${label(S.model)} · ${clock(ms)} · esc to stop`);
       if (live.think.className === 'now') tool(live.think, 'Think', '', clock(ms)); }, 120);
@@ -468,7 +496,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     if (brief.length > 60) { input += `\n\nFollow this design brief closely:\n${brief.slice(0, 2600)}`;
       const d = el('li', 'done'); tool(d, 'Design', 'brief'); log.insertBefore(d, live.think); brief.split('\n').filter((x) => x.trim()).slice(0, 12).forEach((x) => log.insertBefore(el('li', 'sub', x.replace(/^[-*\d.\s]+/, '').slice(0, 150)), live.think)); }
     try {
-      let code = await writeCode(input, log, live, seen);
+      let code = await writeCode(input, log, live, seen, sees ? att.images.map((i) => i.url) : []);
       // Run it. If it crashes straight away, hand the error back once.
       const check = tool(logLine(log, '', 'now'), 'Run', 'preview');
       const crashed = (c) => new Promise((done) => { S.onError = done; frame.srcdoc = wrap(c); setTimeout(() => done(''), 2600); });
@@ -479,19 +507,19 @@ Only name programs you are confident exist and are widely used. Prefer free ones
         const again = tool(logLine(log, '', 'now'), 'Run', 'preview'); err = await crashed(code); S.onError = null; tool(again, 'Run', 'preview', err ? `still fails: ${err.slice(0, 100)}` : 'ok').className = err ? 'warn' : 'done';
       } else tool(check, 'Run', 'preview', 'ok').className = 'done';
       logLine(log, `Done in ${clock(Date.now() - began)}`, 'done');
-      p.versions.push({ say: text, code, model: S.model, at: Math.floor(Date.now() / 1000), logEl: log, kitEl: kit });
+      p.versions.push({ say: text, code, model: S.model, at: Math.floor(Date.now() / 1000), logEl: log, kitEl: kit, att: names });
       if (first && (!p.name || p.name === 'Untitled')) p.name = nameOf(code);
       S.tab = 'preview'; clearInterval(tick); S.busy = false; paintBuild(); paintThread(); pane('preview'); save();
     } catch (e) {
       clearInterval(tick); S.busy = false; S.onError = null; const code = e && e.code;
       if (live.think.className === 'now') live.think.className = code === 'cancelled' ? 'warn' : 'err'; if (live.write && live.write.className === 'now') live.write.className = 'warn';
       logLine(log, code === 'cancelled' ? 'Stopped' : `${SORRY[code] || 'That did not work. Try again.'}`, code === 'cancelled' ? 'warn' : 'err');
-      (first ? $('idea') : $('change')).value = text; $('change').value = text;
+      (first ? $('idea') : $('change')).value = text; $('change').value = text; pend.images.push(...att.images); pend.files.push(...att.files); paintChips();
       S.tab = 'preview'; if (latest()) show(latest().code); else if (code !== 'cancelled') { const again = el('button', 'btn', 'Try again'); again.type = 'button'; again.onclick = () => build(text); const li = el('li', 'sub'); li.appendChild(again); log.appendChild(li); }
       paintTop(); paintStage(); paintSessions(); if (!p.versions.length) { $('start').hidden = true; $('work').hidden = false; }
     }
   }
-  const bare = (p) => ({ name: p.name, versions: p.versions.map((v) => ({ say: v.say, code: v.code, model: v.model, at: v.at })) });
+  const bare = (p) => ({ name: p.name, assets: p.assets || {}, versions: p.versions.map((v) => ({ say: v.say, code: v.code, model: v.model, at: v.at })) });
   async function save() {
     const p = S.project; if (!p || !p.versions.length || S.readonly) return;
     try { const saved = p.id ? await api(`projects/${p.id}`, 'PUT', bare(p)) : await api('projects', 'POST', { ...bare(p), fork_of: p.fork_of || '' });
@@ -500,14 +528,87 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   }
   async function forkAt(i) {
     const p = S.project; if (!p || S.busy) return;
-    S.project = { id: '', name: `${p.name} (fork)`, fork_of: p.id, live: null, published: false, versions: p.versions.slice(0, i + 1).map((v) => ({ say: v.say, code: v.code, model: v.model, at: v.at })) };
+    S.project = { id: '', name: `${p.name} (fork)`, fork_of: p.id, live: null, published: false, assets: { ...(p.assets || {}) }, versions: p.versions.slice(0, i + 1).map((v) => ({ say: v.say, code: v.code, model: v.model, at: v.at })) };
     S.readonly = false; S.viewing = -1; show(latest().code); go('build'); paintThread(); await save(); toast('Forked. This copy is yours to change.'); $('change').focus();
   }
   $('fork').onclick = () => forkAt(S.project.versions.length - 1);
-  const send = (form, box) => { form.addEventListener('submit', (e) => { e.preventDefault(); build(box.value); }); box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); build(box.value); } }); };
+  // ---------------------------------------------------------------- attachments
+  const pend = { images: [], files: [] };
+  const TEXTY = /\.(txt|md|csv|json|html?|css|js|ts|py|xml|ya?ml)$/i;
+  // A picture is made small enough to send: at most 1280 px on its long side.
+  function shrink(file) { return new Promise((done, fail) => { const r = new FileReader(); r.onerror = fail; r.onload = () => {
+    if (/png|gif|webp/.test(file.type) && file.size < 200000) return done({ url: r.result, ext: file.type.split('/')[1] });
+    const img = new Image(); img.onerror = fail; img.onload = () => { const k = Math.min(1, 1280 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height); done({ url: c.toDataURL('image/jpeg', .82), ext: 'jpg' }); }; img.src = r.result; }; r.readAsDataURL(file); }); }
+  async function addFiles(list) {
+    for (const f of [...list]) {
+      if (f.type.startsWith('image/')) {
+        if (pend.images.length >= 4) { toast('Four pictures at a time.'); continue; }
+        try { const { url, ext } = await shrink(f); if (url.length > 690000) { toast(`${f.name} is too large even after shrinking.`); continue; }
+          const base = (f.name.replace(/\.[^.]*$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'picture'), taken = new Set([...pend.images.map((i) => i.name), ...Object.keys((S.project && S.project.assets) || {})]);
+          let name = `${base}.${ext}`; for (let n = 2; taken.has(name); n++) name = `${base}-${n}.${ext}`; pend.images.push({ name, url }); }
+        catch (e) { toast(`${f.name} could not be read as a picture.`); }
+      } else if (TEXTY.test(f.name) || f.type.startsWith('text/')) {
+        if (f.size > 80000) { toast(`${f.name} is too long to attach (80 KB at most).`); continue; }
+        pend.files.push({ name: f.name.slice(0, 60), text: await f.text() });
+      } else toast(`${f.name}: only pictures and text files can be attached.`);
+    }
+    paintChips();
+  }
+  function paintChips() { document.querySelectorAll('[data-chips]').forEach((box) => { box.textContent = '';
+    [...pend.images.map((i) => [i, pend.images]), ...pend.files.map((f) => [f, pend.files])].forEach(([item, from]) => { const c = el('span', 'att'), x = el('button', '', '×'); x.type = 'button'; x.setAttribute('aria-label', `Remove ${item.name}`);
+      if (item.url) { const im = el('img'); im.src = item.url; im.alt = ''; c.append(im); } c.append(el('span', '', item.name), x); x.onclick = () => { from.splice(from.indexOf(item), 1); paintChips(); }; box.appendChild(c); }); }); }
+  $('pick').onchange = () => { addFiles($('pick').files); $('pick').value = ''; };
+  document.querySelectorAll('.prompt').forEach((form) => {
+    form.addEventListener('paste', (e) => { const files = e.clipboardData && e.clipboardData.files; if (files && files.length) { e.preventDefault(); addFiles(files); } });
+    form.addEventListener('dragover', (e) => { e.preventDefault(); form.classList.add('drop'); }); form.addEventListener('dragleave', () => form.classList.remove('drop'));
+    form.addEventListener('drop', (e) => { e.preventDefault(); form.classList.remove('drop'); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
+  });
+
+  // ---------------------------------------------------------------- the + menu and slash commands
+  const pop = $('pop'); let popItems = [], popAt = 0, popBox = null;
+  const tabTo = (t) => { S.tab = t; paintStage(); pane('preview'); }, sizeTo = (z) => document.querySelector(`[data-size="${z}"]`).click();
+  const commands = () => [
+    { k: '/new', d: 'start a new build', run: () => fresh() },
+    ...S.models.map((m) => ({ k: `/model ${m.key.split('-')[0]}`, d: m.label, run: () => { setModel(m.key); toast(`Model: ${m.label}`); } })),
+    { k: '/attach', d: 'add files or photos', run: () => $('pick').click() },
+    { k: '/deploy', d: 'put the newest version online', run: () => ($('deploy').hidden || $('deploy').disabled ? toast('There is nothing new to deploy.') : $('deploy').click()) },
+    { k: '/publish', d: 'publish to Explore, or take it back', run: () => ($('publish').hidden ? toast('Build something first.') : $('publish').click()) },
+    { k: '/fork', d: 'copy this build and continue on the copy', run: () => (S.project && S.project.versions.length ? forkAt(S.project.versions.length - 1) : toast('There is nothing to fork yet.')) },
+    { k: '/code', d: 'show index.html', run: () => tabTo('code') }, { k: '/preview', d: 'show the running build', run: () => tabTo('preview') },
+    { k: '/phone', d: 'preview at phone size', run: () => sizeTo('phone') }, { k: '/desktop', d: 'preview at full size', run: () => sizeTo('desktop') },
+    { k: '/copy', d: 'copy index.html', run: () => $('copy').click() }, { k: '/reload', d: 'restart the preview', run: () => $('reload').click() },
+    { k: '/stop', d: 'stop the build that is running', run: () => S.ctl && S.ctl.abort() }, { k: '/explore', d: 'see published builds', run: () => go('explore') },
+  ];
+  function openPop(items, box) {
+    popItems = items; popAt = 0; popBox = box; pop.textContent = ''; if (!items.length) return closePop();
+    items.forEach((it, i) => { const b = el('button'); b.type = 'button'; b.setAttribute('role', 'option'); b.append(el('b', '', it.k), el('span', '', it.d)); b.style.fontWeight = '400';
+      b.onmousedown = (e) => e.preventDefault(); b.onclick = () => pick(i); pop.appendChild(b); });
+    const r = box.closest('.prompt').getBoundingClientRect(); pop.hidden = false; pop.style.left = `${Math.max(12, r.left)}px`;
+    const above = r.top > 260; pop.style.top = above ? '' : `${r.bottom + 6}px`; pop.style.bottom = above ? `${innerHeight - r.top + 6}px` : ''; mark();
+  }
+  const mark = () => [...pop.children].forEach((b, i) => { b.setAttribute('aria-selected', i === popAt); if (i === popAt) b.scrollIntoView({ block: 'nearest' }); });
+  function closePop() { pop.hidden = true; popItems = []; }
+  function pick(i) { const it = popItems[i], box = popBox; closePop(); if (!it) return; if (it.keep) return it.run(box); box.value = ''; it.run(box); }
+  const typed = (box) => { const v = box.value; if (!/^\/[a-z0-9 .]*$/i.test(v)) return closePop(); const q = v.toLowerCase(); openPop(commands().filter((c) => c.k.startsWith(q) || c.k.includes(q.slice(1)) && q.length > 2), box); };
+  document.querySelectorAll('[data-plus]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); const box = b.closest('.prompt').querySelector('textarea'); if (!pop.hidden && popBox === box) return closePop();
+    openPop([{ k: 'Add files or photos', d: 'pictures the model sees and the build can show; text files it reads', keep: true, run: () => $('pick').click() }, { k: 'Slash commands', d: 'type / to run one', keep: true, run: (bx) => { bx.value = '/'; bx.focus(); typed(bx); } }], box); }; });
+  addEventListener('click', (e) => { if (!pop.hidden && !pop.contains(e.target)) closePop(); });
+  const send = (form, box) => {
+    form.addEventListener('submit', (e) => { e.preventDefault(); build(box.value); });
+    box.addEventListener('input', () => typed(box));
+    box.addEventListener('keydown', (e) => {
+      if (!pop.hidden && popBox === box) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); popAt = (popAt + (e.key === 'ArrowDown' ? 1 : popItems.length - 1)) % popItems.length; return mark(); }
+        if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return pick(popAt); }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return closePop(); }
+      }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (box.value.trim().startsWith('/')) return toast('That is not a command. Type / to see them.'); build(box.value); }
+    });
+  };
   send($('c1'), $('idea')); send($('c2'), $('change'));
   $('stop').onclick = () => S.ctl && S.ctl.abort();
-  addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.busy && S.ctl) S.ctl.abort(); });
+  addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (!$('pop').hidden) return closePop(); if (S.busy && S.ctl && S.view === 'build') S.ctl.abort(); });
   $('pname').addEventListener('change', () => { if (S.project && !S.readonly) { S.project.name = $('pname').value.trim() || 'Untitled'; save(); } });
   $('deploy').onclick = async () => {
     const p = S.project; if (!p || !p.id || S.busy) return; $('deploy').disabled = true; $('deploy').textContent = 'Deploying…';
@@ -522,11 +623,11 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     S.view = view; $('v-build').hidden = view !== 'build'; $('v-explore').hidden = view !== 'explore'; $('to-explore').setAttribute('aria-current', view === 'explore'); document.body.classList.remove('nav');
     if (view === 'build') paintBuild(); else { paintTop(); listExplore(); }
   }
-  function fresh(quiet) { if (S.busy) return toast('A build is running. Stop it first.'); S.project = null; S.readonly = false; S.viewing = -1; show(''); history.replaceState(null, '', '#'); paintThread(); go('build'); if (!quiet) $('idea').focus(); }
+  function fresh(quiet) { if (S.busy) { if (S.ctl) S.ctl.abort(); toast('Stopped the build that was running.'); return setTimeout(() => { S.busy = false; fresh(quiet); }, 150); } S.project = null; S.readonly = false; S.viewing = -1; show(''); history.replaceState(null, '', '#'); paintThread(); go('build'); if (!quiet) $('idea').focus(); }
   $('new').onclick = () => fresh(); $('to-explore').onclick = () => go('explore');
   $('menu').onclick = () => document.body.classList.toggle('nav'); $('scrim').onclick = () => document.body.classList.remove('nav');
   async function open(id, readonly) {
-    if (S.busy) return toast('A build is running. Stop it first.');
+    if (S.busy) { go('build'); return toast('A build is running. Stop it (esc) before opening another session.'); }
     try { const p = await api(`projects/${id}`); S.project = p; S.readonly = !!readonly; S.viewing = -1; S.tab = 'preview'; show(latest().code); history.replaceState(null, '', readonly ? '#' : `#p/${p.id}`); go('build'); paintThread(); pane('preview'); }
     catch (e) { toast(e.message); }
   }
