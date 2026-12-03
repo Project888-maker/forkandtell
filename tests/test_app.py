@@ -594,3 +594,35 @@ def test_a_command_that_waits_for_an_answer_is_stopped_and_said_so(signed_in, mo
     assert "got:" in results[0]["tail"] and "secs" in results[0]                 # nothing to read: it carries on at once
     assert not results[1]["ok"] and "start" in results[1]["tail"] and "[stopped after 15 seconds" in results[1]["tail"] and "never" not in results[1]["tail"]
     assert results[2]["tail"].startswith("true")
+
+
+def test_a_model_that_gives_nothing_is_hurried_then_stood_in_for_and_the_request_is_kept(signed_in, monkeypatch):
+    monkeypatch.setenv("SANDBOX", "local")
+    monkeypatch.setattr(ft.asyncio, "sleep", lambda seconds: ft._io(lambda: None))
+    asked = []
+
+    async def deltas(model, messages):
+        asked.append((model, messages[-1]["content"]))
+        if model == "cc/claude-fable-5-2":
+            raise ft._Empty(model)
+        yield ("t", "On it.")
+        yield ("end", "stop")
+
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "text": "Build Orbit"}))
+    notes = [e["note"] for e in events if "note" in e]
+    assert "Claude Fable 5.2 is not answering right now. Claude Opus 5.5 is carrying on." in notes and events[-1]["done"]
+    assert [m for m, _ in asked] == ["cc/claude-fable-5-2", "cc/claude-fable-5-2", "cc/claude-opus-5-5"]
+    assert "Start now" not in asked[0][1] and "Start now" in asked[1][1] and "Start now" in asked[2][1]
+
+    async def dead(model, messages):
+        raise ft._Empty(model)
+        yield
+
+    monkeypatch.setattr(ft, "_agent_deltas", dead)
+    other = signed_in.post("/api/apps").json()
+    events = _lines(signed_in.post(f"/api/apps/{other['id']}/turn", json={"model": "deepseek-4.1", "text": "Build Orbit again"}))
+    assert events[-1]["error"] == "empty"
+    # the request was kept even though nothing was built, so "continue" has something to continue
+    assert signed_in.get(f"/api/projects/{other['id']}").json()["chat"] == [{"role": "user", "content": "Build Orbit again"}]

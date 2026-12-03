@@ -613,6 +613,12 @@ LAST_OUTPUT = "/tmp/ft-last-output.txt"   # in the sandbox: everything the last 
 SUMMARISE_OVER = 260_000   # characters of conversation sent to the model before the older part is summarised
 KEEP_RECENT = 14           # messages always sent word for word
 MODEL_TRIES = 4            # a model call that fails before a word is asked again, waiting longer each time
+SILENCE_SECONDS = 75       # a model call that sends nothing at all for this long is given up on and asked again
+# When a model keeps giving nothing, a close relative carries on for the rest of the request, and the page says so.
+AGENT_STAND_INS = {"cc/claude-fable-5-2": "cc/claude-opus-5-5", "cc/claude-opus-5-5": "cc/claude-fable-5-2",
+                   "cx/gpt-6.2-astra": "cx/gpt-6.2-sol", "cx/gpt-6.2-sol": "cx/gpt-6.2-astra"}
+HURRY = ("(A note from the tool: your last answer never arrived, most likely because you thought for too long. Start now. Do not plan the "
+         "whole project in your head: write a plan of at most eight short lines, then make your first tool calls in the same answer.)")
 MAX_UPLOAD_CHARS = 120_000
 _UPLOAD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,60}$")
 
@@ -627,6 +633,7 @@ Tools:
 - preview: start the app's server in the background and get the address the person sees it at. The server must listen on port {sandbox.PORT} on 0.0.0.0. Calling it again restarts it with the new command.
 
 How to work:
+- Start quickly. For a big request, do not plan the whole project in your head: write a plan of at most eight short lines, then make your first tool calls in the same answer. Decide details as you reach them.
 - Say in one short sentence what you are about to do, then do it with tools. Keep going until the app runs; do not stop to ask permission.
 - Use real tooling when it makes the result better: a framework, a component library, a database file, an API route. Install what you need. For a simple site, plain files served with `npx --yes serve -l {sandbox.PORT} .` are fine. With Vite, serve with `npm run dev -- --host 0.0.0.0 --port {sandbox.PORT}` and set server.allowedHosts to true in vite.config. With Next.js use `npx next dev -H 0.0.0.0 -p {sandbox.PORT}`.
 - After preview says the app is up, check it with bash (`curl -s -o /dev/null -w "%{{http_code}}" localhost:{sandbox.PORT}`), read the errors if there are any, and fix them.
@@ -659,25 +666,36 @@ TOOLS = [{"type": "function", "function": {"name": name, "description": does, "p
 async def _agent_deltas(model: str, messages: list[dict]):
     """One model answer that may call tools: ("r", text), ("t", text), ("tool", index, id, name, piece of arguments), ("end", reason)."""
     base = (os.getenv("ANYMODEL_BASE_URL", "").strip() or "https://anymodel.org/v1").rstrip("/")
-    payload = {"model": model, "stream": True, "max_tokens": 16000, "reasoning_effort": "low", "messages": messages, "tools": TOOLS}
+    payload = {"model": model, "stream": True, "max_tokens": 32000, "reasoning_effort": "low", "messages": messages, "tools": TOOLS}
     headers = {"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"}
+    heard = time.time()
     async with httpx.AsyncClient(timeout=httpx.Timeout(240, connect=15)) as client:
         async with client.stream("POST", f"{base}/chat/completions", headers=headers, json=payload) as response:
             if response.status_code in (404, 503):
                 raise _Unavailable(model)
             if response.status_code != 200:
                 raise RuntimeError(f"HTTP {response.status_code}: {(await response.aread())[:300]!r}")
-            got, finish = False, ""
-            async for line in response.aiter_lines():
+            got, finish, rows = False, "", response.aiter_lines().__aiter__()
+            while True:
+                try:  # lines that only keep the connection open do not count: a model that says nothing for this long is given up on
+                    line = await asyncio.wait_for(rows.__anext__(), max(1.0, heard + SILENCE_SECONDS - time.time()))
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    raise _Empty(f"{model} said nothing for {SILENCE_SECONDS} seconds") from None
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
                     break
                 try:
-                    choice = (json.loads(data).get("choices") or [{}])[0]
+                    event = json.loads(data)
                 except ValueError:
                     continue
+                if isinstance(event, dict) and event.get("error"):
+                    raise RuntimeError(f"the provider reported: {str(event['error'])[:300]}")
+                choice = (event.get("choices") or [{}])[0]
+                heard = time.time() if choice.get("delta") else heard
                 delta = choice.get("delta") or {}
                 thought = delta.get("reasoning_content") or delta.get("reasoning")
                 if isinstance(thought, str) and thought:
@@ -899,7 +917,7 @@ async def _agent(project: dict, served: str, headers):
             yield _line(error="sandbox", why=_plain(str(exc)))
             return
         pictures = project.pop("_pictures", [])
-        last_call, repeats = None, 0
+        last_call, repeats, stood_in = None, 0, False
         for round_no in range(AGENT_ROUNDS):
             if time.time() - began > AGENT_SECONDS:
                 yield _line(done=True, more=True)
@@ -922,7 +940,7 @@ async def _agent(project: dict, served: str, headers):
             text, calls, finish = "", {}, ""
             for attempt in range(MODEL_TRIES):
                 try:
-                    async for event in _agent_deltas(served, messages):
+                    async for event in _agent_deltas(served, messages + ([{"role": "user", "content": HURRY}] if attempt else [])):
                         if event[0] == "t":
                             text += event[1]
                             yield _line(t=event[1])
@@ -947,7 +965,13 @@ async def _agent(project: dict, served: str, headers):
                     if text or calls or attempt == MODEL_TRIES - 1:
                         yield _line(error="empty" if isinstance(exc, _Empty) else "upstream_error")
                         return
-                    yield _line(note="The model did not answer. Asking again.")
+                    other = AGENT_STAND_INS.get(served)
+                    if attempt >= 1 and other and not stood_in:   # twice nothing: a relative carries on for the rest of this request
+                        stood_in, was, served = True, served, other
+                        names = {model: label for _, label, model in MODELS}
+                        yield _line(note=f"{names[was]} is not answering right now. {names[served]} is carrying on.")
+                    else:
+                        yield _line(note="The model did not answer. Asking again.")
                     await asyncio.sleep(min(10, 0.6 * 3 ** attempt) * random.uniform(0.9, 1.1))
             pictures = []
             ordered = [calls[i] for i in sorted(calls)]
@@ -1068,6 +1092,8 @@ async def app_turn(project_id: str, request: Request):
         if not chat:
             project["name"] = re.sub(r"\s+", " ", text).strip()[:40] or "Untitled"
         chat.append({"role": "user", "content": said})
+        project["updated"] = int(time.time())
+        await _io(_save, project)   # kept before the work starts, so a failed start can be carried on from
         project["_uploads"], project["_pictures"] = uploads, pictures
     project["model"] = key
     return StreamingResponse(_agent(project, served, request.headers), **ndjson)
