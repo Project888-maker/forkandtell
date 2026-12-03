@@ -603,7 +603,10 @@ async def explore(request: Request):
 
 # ---------------------------------------------------------------- app projects: an agent with a sandbox
 
-AGENT_SECONDS = 200        # one request works this long, then the page asks it to carry on
+REQUEST_SECONDS = 780      # how long the host lets one request run (vercel.json says 800)
+AGENT_SECONDS = 540        # one request starts new steps for this long, then the page asks it to carry on
+BASH_SECONDS = 120         # a command's time unless it asks for more
+BASH_SECONDS_MOST = 300
 AGENT_ROUNDS = 60          # the most model answers in one request
 READ_LINES = 800           # how much of a file read_file shows at a time
 LAST_OUTPUT = "/tmp/ft-last-output.txt"   # in the sandbox: everything the last bash command printed
@@ -629,6 +632,8 @@ How to work:
 - After preview says the app is up, check it with bash (`curl -s -o /dev/null -w "%{{http_code}}" localhost:{sandbox.PORT}`), read the errors if there are any, and fix them.
 - Files the person attached are in the uploads folder.
 - Services the person has connected (GitHub, hosting, a database, payments and so on) are listed in the tool's note at the end of the conversation. Use a connected one whenever the task calls for it, without asking first.
+- Nobody can answer a question a command asks: it gets no input and is stopped. Avoid generators that ask things (npm create, npx create-*): write package.json and the config files yourself, which is also faster. Give a slow command (a large npm install, a build) a timeout of up to 300.
+- Do several independent things in one answer: write all the files of a step with several write_file calls at once rather than one per answer.
 - Check the [exit code: N] marker on every bash result. When it is not 0, read the output and fix the cause before moving on. Do not repeat a failing command unchanged.
 - Before a delete or a move, be sure of the exact path; never run one on a path built from a variable you have not checked.
 - Before you say the work is done, have evidence that it is: the server answers, and the feature you were asked for is in the page or the API.
@@ -640,7 +645,8 @@ When the work is done, end with two to four plain sentences: what you built and 
 TOOLS = [{"type": "function", "function": {"name": name, "description": does, "parameters": {
     "type": "object", "properties": {k: {"type": "string", "description": v} for k, v in fields.items()}, "required": [k for k, v in fields.items() if not v.startswith("Optional")]}}}
     for name, does, fields in (
-        ("bash", "Run a shell command in the project folder. It must end on its own within two minutes.", {"command": "The command."}),
+        ("bash", "Run a shell command in the project folder. It must end on its own.",
+         {"command": "The command.", "timeout": "Optional: seconds it may take, up to 300. Without it, 120."}),
         ("write_file", "Create or replace a file with its whole content.", {"path": "Path inside the project folder.", "content": "The whole file."}),
         ("edit_file", "Change part of a file: replace one exact piece of text with another. Prefer this to rewriting a file you only need to change a little.",
          {"path": "Path inside the project folder.", "old": "The exact text to replace, with enough of the lines around it to occur only once.", "new": "The text to put in its place."}),
@@ -782,18 +788,30 @@ def _inside(path) -> str | None:
     return None if path.startswith(("/", "~")) or ".." in path.split("/") else path
 
 
-async def _do(box, project: dict, name: str, args: dict) -> tuple[bool, str]:
+async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECONDS_MOST + 30) -> tuple[bool, str]:
     """Carry out one tool call. Returns (did it work, what the model is told)."""
     if name == "bash":
         command = args.get("command")
         if not isinstance(command, str) or not command.strip():
             return False, "bash needs a command."
         # Run in a subshell with everything it prints kept in a file, so output too long to show can still be read.
-        code, out = await box.run(f"( {command}\n) > {LAST_OUTPUT} 2>&1; code=$?; cat {LAST_OUTPUT}; exit $code", timeout=120)
+        try:
+            wanted = int(args.get("timeout") or BASH_SECONDS)
+        except (TypeError, ValueError):
+            wanted = BASH_SECONDS
+        # No more time than the request has left, so a slow command is stopped and reported, not lost with the request.
+        limit = max(15, min(wanted, BASH_SECONDS_MOST, int(left) - 30))
+        # Its own shell, nothing to read from (a tool that asks a question gets no answer and gives up), stopped from the
+        # inside when its time is up, and everything it prints kept in a file so output too long to show can still be read.
+        code, out = await box.run(f"timeout -k 5 {limit} bash -c {shlex.quote(command)} < /dev/null > {LAST_OUTPUT} 2>&1; code=$?; "
+                                  f"cat {LAST_OUTPUT}; exit $code", timeout=limit + 15)
         shown = sandbox.clip(out) if out.strip() else "(no output)"
         if len(out) > sandbox.MAX_OUTPUT:
             shown += f"\n[output shortened; all of it is in {LAST_OUTPUT} until the next command: grep it, or read part of it with sed -n]"
-        return code == 0, f"{shown.rstrip()}\n" + ("[stopped after 120 seconds]" if code == 124 and "was stopped after" in out else f"[exit code: {code}]")
+        if code in (124, 137):
+            return False, (f"{shown.rstrip()}\n[stopped after {limit} seconds: it did not end on its own. If it was waiting for an answer, pass the "
+                           "flags that answer for it; if it only needs longer, pass a larger timeout or do the work in smaller steps]")
+        return code == 0, f"{shown.rstrip()}\n[exit code: {code}]"
     if name == "edit_file":
         path, old, new = _inside(args.get("path")), args.get("old"), args.get("new")
         if not path or not isinstance(old, str) or not old or not isinstance(new, str):
@@ -952,13 +970,14 @@ async def _agent(project: dict, served: str, headers):
                 except ValueError:
                     args = None
                 yield _line(call={"id": call["id"], "name": call["name"], "arg": _short(call["name"], args or {})})
+                started = time.time()
                 if args is None:
                     ok, result = False, ("Your call was cut off before it was complete, so nothing was done. "
                                          "Send it again; if it was a long file, split it into smaller files." if finish == "length"
                                          else "The arguments were not valid JSON, so nothing was done.")
                 else:
                     try:
-                        ok, result = await _do(box, project, call["name"], args)
+                        ok, result = await _do(box, project, call["name"], args, REQUEST_SECONDS - (time.time() - began))
                     except Exception as exc:
                         logger.warning("tool %s failed in %s: %s", call["name"], project["id"], str(exc)[:300])
                         ok, result = False, f"The sandbox could not do that: {str(exc)[:300]}"
@@ -972,7 +991,7 @@ async def _agent(project: dict, served: str, headers):
                     result += ("\n\nDo not make this exact call again. Take a different approach, or finish and say plainly what does not work.")
                 result = connectors.redact(result, box.env)
                 chat.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-                yield _line(result={"id": call["id"], "ok": ok, "tail": result[-700:]},
+                yield _line(result={"id": call["id"], "ok": ok, "tail": result[-700:], "secs": round(time.time() - started)},
                             **({"preview": project["preview"]} if call["name"] == "preview" and ok else {}))
             project["updated"] = int(time.time())
             await _io(_save, project)

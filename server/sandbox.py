@@ -23,6 +23,10 @@ TOP_UP_BELOW = 8 * 60       # ... unless work is still going on when this little
 TOP_UP_SECONDS = 15 * 60    # in which case it gets this much more
 MAX_OUTPUT = 6000           # how much of a command's output the model is shown
 
+# Nobody is at the keyboard in a sandbox: tools are told to take the default answer instead of asking.
+QUIET = {"npm_config_yes": "true", "npm_config_fund": "false", "npm_config_audit": "false", "npm_config_update_notifier": "false",
+         "DEBIAN_FRONTEND": "noninteractive", "PIP_NO_INPUT": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "GIT_TERMINAL_PROMPT": "0"}
+
 _PID = "/tmp/ft-server.pid"
 _LOG = "/tmp/ft-server.log"
 _NAME = re.compile(r"^[a-z0-9-]{3,40}$")
@@ -96,7 +100,7 @@ class Local(_Base):
 
     async def run(self, script, *, data=None, timeout=120):
         proc = await asyncio.create_subprocess_exec(
-            "bash", "-c", script, cwd=self.dir, start_new_session=True, env={**os.environ, **self.env},
+            "bash", "-c", script, cwd=self.dir, start_new_session=True, env={**os.environ, **QUIET, **self.env},
             stdin=asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         try:
@@ -117,8 +121,12 @@ class Vercel(_Base):
         self.address = (route.url if route else "") or ""
 
     async def run(self, script, *, data=None, timeout=120):
-        done = await self.box.run_command("bash", ["-c", f"exec 2>&1\n{script}"], capture_output=True,
-                                          kill_after=timeout, env=self.env or None, **({"input": data} if data is not None else {}))
+        try:  # the service is asked to stop the command in time, and this end stops waiting a little after, whatever the service does
+            done = await asyncio.wait_for(self.box.run_command(
+                "bash", ["-c", f"exec 2>&1\n{script}"], capture_output=True, kill_after=timeout, env={**QUIET, **self.env},
+                **({"input": data} if data is not None else {})), timeout + 20)
+        except asyncio.TimeoutError:
+            return 124, f"The command was stopped after {int(timeout)} seconds."
         return done.returncode, (done.stdout or b"").decode("utf-8", "replace")
 
     async def close(self) -> None:
@@ -132,7 +140,7 @@ class Vercel(_Base):
         import subprocess
 
         # Started as its own command, so it outlives the call that started it.
-        await self.box.create_command("bash", ["-c", _serve_script(command) + " wait"], env=self.env or None,
+        await self.box.create_command("bash", ["-c", _serve_script(command) + " wait"], env={**QUIET, **self.env},
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

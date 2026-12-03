@@ -579,3 +579,18 @@ def test_on_vercel_with_a_database_nothing_is_written_beside_the_code(monkeypatc
     monkeypatch.setenv("DATABASE_URL", "postgres://example")
     monkeypatch.delenv("DATA_DIR", raising=False)
     assert ft.storage() == "database" and str(ft._data()) == "/tmp/forkandtell"
+
+
+def test_a_command_that_waits_for_an_answer_is_stopped_and_said_so(signed_in, monkeypatch):
+    monkeypatch.setenv("SANDBOX", "local")
+    monkeypatch.setattr(ft, "BASH_SECONDS", 2)
+    seen, deltas = _scripted([("tool", "bash", {"command": "read -p 'Name? ' name; echo got:$name"}),
+                              ("tool", "bash", {"command": "echo start; sleep 30; echo never"}),
+                              ("tool", "bash", {"command": "echo $npm_config_yes"})], [("t", "Done.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "text": "Go"}))
+    results = [e["result"] for e in events if "result" in e]
+    assert "got:" in results[0]["tail"] and "secs" in results[0]                 # nothing to read: it carries on at once
+    assert not results[1]["ok"] and "start" in results[1]["tail"] and "[stopped after 15 seconds" in results[1]["tail"] and "never" not in results[1]["tail"]
+    assert results[2]["tail"].startswith("true")
