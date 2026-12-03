@@ -392,7 +392,11 @@ Quality bar: this should look and feel like a finished product made by a careful
   document.querySelectorAll('[data-size]').forEach((b) => { b.onclick = () => { $('canvas').classList.toggle('phone', b.dataset.size === 'phone'); document.querySelectorAll('[data-size]').forEach((x) => x.setAttribute('aria-pressed', x === b)); }; });
   function pane(p) { $('work').dataset.pane = p; document.querySelectorAll('.switch button').forEach((x) => x.setAttribute('aria-pressed', x.dataset.pane === p)); }
   document.querySelectorAll('.switch button').forEach((b) => { b.onclick = () => pane(b.dataset.pane); });
-  $('reload').onclick = () => { if (isApp(S.project)) { if (S.project.up) $('appframe').src = S.project.preview; return; } const v = shown(); if (v) frame.srcdoc = wrap(v.code); };
+  // An app's sandbox sleeps when it is not used: Reload wakes it and brings the server back before loading the page again.
+  async function wakeApp(p) { p.waking = true; p.up = false; paintStage();
+    try { const r = await api(`apps/${p.id}/wake`, 'POST', {}); if (S.project !== p) return; p.waking = false; p.preview = r.preview || p.preview; p.up = !!r.up; $('appframe').dataset.url = ''; paintStage(); if (!r.up) toast('The app did not start again. Ask the agent to start it.'); }
+    catch (e) { if (S.project === p) { p.waking = false; paintStage(); } toast(e.message); } }
+  $('reload').onclick = () => { if (isApp(S.project)) { if (S.project.serve || S.project.preview) wakeApp(S.project); return; } const v = shown(); if (v) frame.srcdoc = wrap(v.code); };
   $('copy').onclick = () => { if (isApp(S.project)) { if (S.project.preview) copyText(S.project.preview, 'Copied the preview link'); return; } const v = shown(); if (v) copyText(v.code, 'Copied index.html'); };
 
   // ---------------------------------------------------------------- the transcript
@@ -582,7 +586,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
           tool(ui.cur[c.i], TOOL[c.name] || c.name || '…', '', c.name === 'write_file' && c.n > 400 ? `${(c.n / 1000).toFixed(1)}k characters` : ''); }
         else if (m.call) { const li = ui.cur[ui.order[ui.next++]] || logLine(log, '', 'now'); tool(li, TOOL[m.call.name] || m.call.name, m.call.arg); ui.byId[m.call.id] = li; li.dataset.tool = m.call.name; }
         else if (m.result) { const li = ui.byId[m.result.id]; ui.closed = true; if (li) { li.className = m.result.ok ? 'done' : 'warn'; if (m.result.secs >= 3) li.append(el('span', 'arg', ` ${m.result.secs}s`)); if (!m.result.ok) li.appendChild(el('pre', '', String(m.result.tail).slice(-500))); }
-          if (m.preview) { p.preview = m.preview; p.up = true; $('appframe').dataset.url = ''; paintStage(); pane('preview'); } }
+          if (m.preview) { p.preview = m.preview; p.up = true; p.serve = p.serve || 'started'; $('appframe').dataset.url = ''; paintStage(); pane('preview'); } }
         else if (m.error) { if (ui.wait) { ui.wait.className = 'warn'; ui.wait = null; } throw { code: String(m.error), why: m.why ? String(m.why) : '' }; }
         else if (m.done) { thought(); if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } return !!m.more; } } } }
     catch (e) { if (e && e.code) throw e; throw { code: S.ctl.signal.aborted ? 'cancelled' : 'upstream_error' }; }
