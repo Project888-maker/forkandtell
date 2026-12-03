@@ -120,7 +120,8 @@ def storage() -> str:
 
 def _data() -> Path:
     # On Vercel only /tmp can be written, and it is emptied whenever the function restarts.
-    default = "/tmp/forkandtell" if storage() == "temporary" else "data"
+    # (With a database connected nothing of a project is kept here, but a folder is still asked for now and then.)
+    default = "/tmp/forkandtell" if os.getenv("VERCEL") else "data"
     path = Path(os.getenv("DATA_DIR", "") or default).resolve()
     (path / "projects").mkdir(parents=True, exist_ok=True)
     return path
