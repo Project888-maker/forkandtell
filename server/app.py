@@ -21,6 +21,7 @@ provider. Everything that spends money needs a signed-in session and is capped
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import collections
 import hashlib
@@ -28,6 +29,7 @@ import hmac
 import json
 import logging
 import os
+import random
 import re
 import secrets
 import shlex
@@ -565,6 +567,11 @@ async def explore(request: Request):
 
 AGENT_SECONDS = 200        # one request works this long, then the page asks it to carry on
 AGENT_ROUNDS = 60          # the most model answers in one request
+READ_LINES = 800           # how much of a file read_file shows at a time
+LAST_OUTPUT = "/tmp/ft-last-output.txt"   # in the sandbox: everything the last bash command printed
+SUMMARISE_OVER = 260_000   # characters of conversation sent to the model before the older part is summarised
+KEEP_RECENT = 14           # messages always sent word for word
+MODEL_TRIES = 4            # a model call that fails before a word is asked again, waiting longer each time
 MAX_UPLOAD_CHARS = 120_000
 _UPLOAD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,60}$")
 
@@ -572,10 +579,10 @@ AGENT = f"""You are the coding agent inside Fork & Tell, a tool where people bui
 You work in a Linux sandbox that belongs to this project. Your working folder is the project folder; it starts empty and it is kept between sessions. You have internet access, Node.js with npm, and Python.
 
 Tools:
-- bash: run a shell command in the project folder and see its output. A command must end on its own: never start a server or a watcher with bash, and always pass the flags that stop a tool from asking questions (--yes, -y).
+- bash: run a shell command in the project folder and see its output, which ends with an [exit code: N] marker. Each call is a fresh shell, so a cd does not carry over. A command must end on its own: never start a server or a watcher with bash, and always pass the flags that stop a tool from asking questions (--yes, -y).
 - write_file: create or replace one file with its whole content. Write real, complete files; several small files beat one huge one, and no file should pass about 400 lines.
 - edit_file: replace one exact piece of a file with new text. Use it for changes to a file that exists; rewrite a whole file only when most of it changes.
-- read_file: read a file. Read a file before you edit it unless you wrote it in this conversation.
+- read_file: read a file, with line numbers. Long files come in parts: pass offset to continue. Read a file before you edit it unless you wrote it in this conversation.
 - preview: start the app's server in the background and get the address the person sees it at. The server must listen on port {sandbox.PORT} on 0.0.0.0. Calling it again restarts it with the new command.
 
 How to work:
@@ -583,20 +590,23 @@ How to work:
 - Use real tooling when it makes the result better: a framework, a component library, a database file, an API route. Install what you need. For a simple site, plain files served with `npx --yes serve -l {sandbox.PORT} .` are fine. With Vite, serve with `npm run dev -- --host 0.0.0.0 --port {sandbox.PORT}` and set server.allowedHosts to true in vite.config. With Next.js use `npx next dev -H 0.0.0.0 -p {sandbox.PORT}`.
 - After preview says the app is up, check it with bash (`curl -s -o /dev/null -w "%{{http_code}}" localhost:{sandbox.PORT}`), read the errors if there are any, and fix them.
 - Files the person attached are in the uploads folder.
-- When a command fails, read the output and fix the cause. Do not repeat a failing command unchanged.
+- Check the [exit code: N] marker on every bash result. When it is not 0, read the output and fix the cause before moving on. Do not repeat a failing command unchanged.
+- Before a delete or a move, be sure of the exact path; never run one on a path built from a variable you have not checked.
+- Before you say the work is done, have evidence that it is: the server answers, and the feature you were asked for is in the page or the API.
 
 Quality bar: this should look and feel like a finished product made by a careful designer, not a demo. Pick a typeface pairing, a neutral scale and one accent before writing markup; use real icons, never emoji as decoration; clear type scale, consistent spacing, hover, focus and pressed states; realistic sample content, never lorem ipsum or an empty shell. It must work on a phone and on a wide screen.
 
 When the work is done, end with two to four plain sentences: what you built and how to use it. No headings, no lists."""
 
 TOOLS = [{"type": "function", "function": {"name": name, "description": does, "parameters": {
-    "type": "object", "properties": {k: {"type": "string", "description": v} for k, v in fields.items()}, "required": list(fields)}}}
+    "type": "object", "properties": {k: {"type": "string", "description": v} for k, v in fields.items()}, "required": [k for k, v in fields.items() if not v.startswith("Optional")]}}}
     for name, does, fields in (
         ("bash", "Run a shell command in the project folder. It must end on its own within two minutes.", {"command": "The command."}),
         ("write_file", "Create or replace a file with its whole content.", {"path": "Path inside the project folder.", "content": "The whole file."}),
         ("edit_file", "Change part of a file: replace one exact piece of text with another. Prefer this to rewriting a file you only need to change a little.",
          {"path": "Path inside the project folder.", "old": "The exact text to replace, with enough of the lines around it to occur only once.", "new": "The text to put in its place."}),
-        ("read_file", "Read a file.", {"path": "Path inside the project folder."}),
+        ("read_file", "Read a file, with line numbers, up to 800 lines at a time.",
+         {"path": "Path inside the project folder.", "offset": "Optional: the line to start from, counting from 1."}),
         ("preview", f"Start (or restart) the app's server in the background. It must listen on port {sandbox.PORT}.", {"command": "The command that starts the server."}),
     )]
 
@@ -638,6 +648,50 @@ async def _agent_deltas(model: str, messages: list[dict]):
             if not got:
                 raise _Empty(model)
             yield ("end", finish)
+
+
+CHECKPOINT = """Stop working for a moment and act as a note-taker. The conversation so far is about to be put away, and you will carry on from your notes alone. Call no tool. Reply with exactly these sections, writing "(none)" under an empty one:
+## What the person asked for
+## What exists now (files and what each does, the command that serves the app)
+## Decisions and things the person corrected
+## Errors met and how they were fixed
+## What was being done just now
+## Next step
+Keep exact file paths, commands, error messages, names and numbers. If the conversation already starts with notes like these, merge them in. Do not mention this request."""
+
+
+def _view(project: dict) -> list[dict]:
+    """What the model is sent: the notes on the part that was put away, if any, then everything after it."""
+    memo = project.get("memo") or {}
+    upto = min(int(memo.get("upto") or 0), len(project["chat"]))
+    rest = _mended(project["chat"][upto:])
+    if not memo.get("notes"):
+        return rest
+    return [{"role": "user", "content": "These are your own notes on the earlier part of this conversation, which was put away to save room. "
+             f"Carry on from the messages that follow, without mentioning the notes.\n\n{memo['notes']}"}] + rest
+
+
+async def _put_away(project: dict, served: str) -> bool:
+    """When the conversation has grown too long to send, have the model write notes on the older part.
+    The whole conversation stays in the project for the transcript; only what is sent gets shorter."""
+    view = _view(project)
+    if sum(len(json.dumps(m)) for m in view) < SUMMARISE_OVER:
+        return False
+    chat = project["chat"]
+    cut = len(chat) - KEEP_RECENT
+    while cut > 0 and chat[cut]["role"] == "tool":   # never part a call from its results
+        cut -= 1
+    if cut <= int((project.get("memo") or {}).get("upto") or 0):
+        return False
+    ask = [{"role": "system", "content": AGENT}] + view[:len(view) - (len(chat) - cut)] + [{"role": "user", "content": CHECKPOINT}]
+    notes = ""
+    async for event in _agent_deltas(served, ask):
+        if event[0] == "t":
+            notes += event[1]
+    if len(notes.strip()) < 80:
+        return False
+    project["memo"] = {"upto": cut, "notes": notes.strip()[:20_000]}
+    return True
 
 
 def _mended(chat: list[dict]) -> list[dict]:
@@ -695,8 +749,12 @@ async def _do(box, project: dict, name: str, args: dict) -> tuple[bool, str]:
         command = args.get("command")
         if not isinstance(command, str) or not command.strip():
             return False, "bash needs a command."
-        code, out = await box.run(command, timeout=120)
-        return code == 0, f"exit {code}\n{sandbox.clip(out)}"
+        # Run in a subshell with everything it prints kept in a file, so output too long to show can still be read.
+        code, out = await box.run(f"( {command}\n) > {LAST_OUTPUT} 2>&1; code=$?; cat {LAST_OUTPUT}; exit $code", timeout=120)
+        shown = sandbox.clip(out) if out.strip() else "(no output)"
+        if len(out) > sandbox.MAX_OUTPUT:
+            shown += f"\n[output shortened; all of it is in {LAST_OUTPUT} until the next command: grep it, or read part of it with sed -n]"
+        return code == 0, f"{shown.rstrip()}\n" + ("[stopped after 120 seconds]" if code == 124 and "was stopped after" in out else f"[exit code: {code}]")
     if name == "edit_file":
         path, old, new = _inside(args.get("path")), args.get("old"), args.get("new")
         if not path or not isinstance(old, str) or not old or not isinstance(new, str):
@@ -704,6 +762,7 @@ async def _do(box, project: dict, name: str, args: dict) -> tuple[bool, str]:
         code, text = await box.run(f"cat -- {shlex.quote(path)}", timeout=30)
         if code != 0:
             return False, f"{path} could not be read: {text[:300]}"
+        text, old, new = (t.replace("\r\n", "\n") for t in (text, old, new))
         found = text.count(old)
         if found != 1:
             return False, (f"The old text is not in {path}. Read the file and copy the text exactly, spaces included." if not found
@@ -715,8 +774,22 @@ async def _do(box, project: dict, name: str, args: dict) -> tuple[bool, str]:
         if not path:
             return False, "Use a path inside the project folder."
         if name == "read_file":
-            code, out = await box.run(f"head -c 60000 -- {shlex.quote(path)}", timeout=30)
-            return code == 0, out if code == 0 else f"exit {code}\n{out[:500]}"
+            try:
+                start = max(1, int(args.get("offset") or 1))
+            except (TypeError, ValueError):
+                start = 1
+            last = start + READ_LINES - 1
+            code, out = await box.run(f"f={shlex.quote(path)}; [ -f \"$f\" ] || {{ echo \"$f is not a file\"; exit 1; }}; "
+                                      f"wc -l < \"$f\"; sed -n '{start},{last}p' \"$f\" | cut -c1-2000 | head -c 60000", timeout=30)
+            if code != 0:
+                return False, out[:500]
+            total, _, body = out.partition("\n")
+            total = int(total.strip() or 0)
+            rows = body.split("\n")[:-1] if body.endswith("\n") else body.split("\n")
+            shown = "\n".join(f"{start + n:>5}  {row}" for n, row in enumerate(rows))
+            end = start + len(rows) - 1
+            foot = f"(End of file: {total} lines)" if end >= total else f"(Showing lines {start}-{end} of {total}. Use offset={end + 1} to continue.)"
+            return True, f"{shown}\n{foot}"
         content = args.get("content")
         if not isinstance(content, str):
             return False, "write_file needs the content."
@@ -757,16 +830,26 @@ async def _agent(project: dict, served: str, headers):
             yield _line(error="sandbox")
             return
         pictures = project.pop("_pictures", [])
+        last_call, repeats = None, 0
         for round_no in range(AGENT_ROUNDS):
             if time.time() - began > AGENT_SECONDS:
                 yield _line(done=True, more=True)
                 return
-            messages = [{"role": "system", "content": AGENT}] + _mended(chat)
+            try:
+                if await _put_away(project, served):
+                    yield _line(note="The conversation got long: older steps were summarised")
+            except Exception as exc:  # the notes are a saving, not a need; the long conversation is sent as it is
+                logger.warning("notes on %s could not be written: %s", project["id"], str(exc)[:200])
+            messages = [{"role": "system", "content": AGENT}] + _view(project)
             if pictures and messages[-1]["role"] == "user":  # the pictures attached to this prompt, shown once
                 messages[-1] = {"role": "user", "content": [{"type": "text", "text": messages[-1]["content"]}] + [
                     {"type": "image_url", "image_url": {"url": url}} for url in pictures]}
+            if project.get("serve"):  # what is true right now goes last, so the long fixed part before it stays the same
+                messages.append({"role": "user", "content": f"(A note from the tool, not the person: the app's server was last started with "
+                                 f"`{project['serve']}` and is managed by preview. Most servers pick up changed files by themselves; "
+                                 "call preview again only if this one needs a restart. Never start a server with bash.)"})
             text, calls, finish = "", {}, ""
-            for again in (False, True):
+            for attempt in range(MODEL_TRIES):
                 try:
                     async for event in _agent_deltas(served, messages):
                         if event[0] == "t":
@@ -790,10 +873,11 @@ async def _agent(project: dict, served: str, headers):
                     return
                 except Exception as exc:
                     logger.warning("the agent's model call failed (%s): %s", served, str(exc)[:300])
-                    if text or calls or again:
+                    if text or calls or attempt == MODEL_TRIES - 1:
                         yield _line(error="empty" if isinstance(exc, _Empty) else "upstream_error")
                         return
-                    yield _line(note="The model did not answer. Asking once more.")
+                    yield _line(note="The model did not answer. Asking again.")
+                    await asyncio.sleep(min(10, 0.6 * 3 ** attempt) * random.uniform(0.9, 1.1))
             pictures = []
             ordered = [calls[i] for i in sorted(calls)]
             for n, call in enumerate(ordered):
@@ -825,6 +909,14 @@ async def _agent(project: dict, served: str, headers):
                     except Exception as exc:
                         logger.warning("tool %s failed in %s: %s", call["name"], project["id"], str(exc)[:300])
                         ok, result = False, f"The sandbox could not do that: {str(exc)[:300]}"
+                same = (call["name"], call["args"])
+                repeats = repeats + 1 if same == last_call else 1
+                last_call = same
+                if repeats == 3:
+                    result += ("\n\nYou have made this exact call three times in a row. Read the result before calling again: "
+                               "if the task is not done, try a different approach or different arguments.")
+                elif repeats >= 5:
+                    result += ("\n\nDo not make this exact call again. Take a different approach, or finish and say plainly what does not work.")
                 chat.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 yield _line(result={"id": call["id"], "ok": ok, "tail": result[-700:]},
                             **({"preview": project["preview"]} if call["name"] == "preview" and ok else {}))

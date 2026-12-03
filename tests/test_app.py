@@ -377,12 +377,19 @@ def test_attached_pictures_are_kept_with_the_project_and_put_into_the_live_site(
 
 # ---------------------------------------------------------------- app projects: the agent and its sandbox
 
+NOTES = "## What the person asked for\nA file with five lines, kept exactly as written, and three checks that it is there."
+
+
 def _scripted(*answers):
     """A stand-in model: each call gives the next answer, a list of ("t", text) and ("tool", name, args)."""
     seen, left = [], list(answers)
 
     async def deltas(model, messages):
         seen.append(messages)
+        if str(messages[-1]["content"]).startswith("Stop working for a moment"):   # asked for notes on a long conversation
+            yield ("t", NOTES)
+            yield ("end", "stop")
+            return
         for n, part in enumerate(left.pop(0)):
             if part[0] == "t":
                 yield ("t", part[1])
@@ -429,7 +436,7 @@ def test_the_agent_writes_runs_and_reports_in_its_sandbox(signed_in, monkeypatch
     assert [r["ok"] for r in results] == [True, False, True, False, False]
     assert "not in site/hello.txt" in results[3]["tail"]
     results = results[2:]
-    assert "hello there" in results[2]["tail"] and "tea,2" in results[2]["tail"] and "exit 3" in results[2]["tail"]
+    assert "hello there" in results[2]["tail"] and "tea,2" in results[2]["tail"] and results[2]["tail"].endswith("[exit code: 3]")
     assert events[-1] == {"done": True, "more": False, "preview": ""}
     folder = tmp_path / "sandboxes" / made["sandbox"]
     assert (folder / "site" / "hello.txt").read_text() == "hello there\n" and not (tmp_path / "sandboxes" / "outside.txt").exists()
@@ -456,3 +463,28 @@ def test_a_cut_off_request_is_mended_before_the_next_one(signed_in, monkeypatch)
     assert events[-1]["done"] and seen[0][-1] == {"role": "tool", "tool_call_id": "a1", "content": "This was interrupted before it ran."}
     assert signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "nope", "text": "x"}).status_code == 400
     assert signed_in.post("/api/apps/abcdefabcdef/turn", json={"model": "fable-5.2", "text": "x"}).status_code == 404
+
+
+def test_reading_in_parts_repeats_and_long_conversations(signed_in, monkeypatch, tmp_path):
+    monkeypatch.setenv("SANDBOX", "local")
+    monkeypatch.setattr(ft, "READ_LINES", 3)
+    monkeypatch.setattr(ft, "SUMMARISE_OVER", 900)
+    monkeypatch.setattr(ft, "KEEP_RECENT", 2)
+    same = ("tool", "bash", {"command": "true"})
+    seen, deltas = _scripted(
+        [("tool", "write_file", {"path": "a.txt", "content": "one\ntwo\nthree\nfour\nfive\n"}), ("tool", "read_file", {"path": "a.txt"}),
+         ("tool", "read_file", {"path": "a.txt", "offset": "4"}), ("tool", "read_file", {"path": "missing.txt"})],
+        [same], [same], [same], [("t", "All done.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "text": "Five lines"}))
+    tails = [e["result"]["tail"] for e in events if "result" in e]
+    assert "    1  one" in tails[1] and tails[1].endswith("(Showing lines 1-3 of 5. Use offset=4 to continue.)")
+    assert "    4  four" in tails[2] and tails[2].endswith("(End of file: 5 lines)") and "not a file" in tails[3]
+    assert tails[4].endswith("(no output)\n[exit code: 0]") and "three times in a row" in tails[6] and "three times" not in tails[5]
+    assert any("summarised" in e.get("note", "") for e in events) and events[-1]["done"]
+    # the last answer was asked for with the notes in place of the older steps, and the whole conversation is still kept
+    assert "your own notes" in seen[-1][1]["content"] and "five lines" in seen[-1][1]["content"] and len(seen[-1]) <= 5
+    assert not any(m["role"] == "tool" and seen[-1][n - 1]["role"] == "user" for n, m in enumerate(seen[-1]) if n > 1)
+    kept = signed_in.get(f"/api/projects/{made['id']}").json()
+    assert kept["chat"][0]["content"] == "Five lines" and kept["memo"]["upto"] > 0
