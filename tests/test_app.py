@@ -1,5 +1,6 @@
 """The server: signing in, model names only, streamed writing, projects, and deploying."""
 import json
+import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,8 +10,21 @@ from server import app as ft
 PAGE = "<!doctype html><html><head><title>Tip Splitter</title></head><body>hi</body></html>"
 
 
-@pytest.fixture
-def client(monkeypatch, tmp_path):
+@pytest.fixture(params=["disk", "database"])
+def client(request, monkeypatch, tmp_path):
+    """Every test runs with projects in files; with TEST_DATABASE_URL set, again with them in Postgres."""
+    monkeypatch.delenv("POSTGRES_URL", raising=False)
+    monkeypatch.delenv("VERCEL", raising=False)
+    if request.param == "database":
+        url = os.getenv("TEST_DATABASE_URL")
+        if not url:
+            pytest.skip("TEST_DATABASE_URL is not set")
+        monkeypatch.setenv("DATABASE_URL", url)
+        monkeypatch.setattr(ft, "_schema_ready", False)
+        with ft._pg() as conn:
+            conn.execute("TRUNCATE ft_projects")
+    else:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("APP_PASSWORD", "open sesame")
     monkeypatch.setenv("APP_SECRET", "test-secret")
@@ -51,16 +65,31 @@ def test_nobody_signs_in_without_a_password_set_and_guessing_is_slowed(client, m
     assert codes[:12] == [401] * 12 and codes[12:] == [429, 429]
 
 
-def test_sessions_are_signed_and_expire(monkeypatch, tmp_path):
-    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+def test_sessions_are_signed_and_expire_and_a_new_password_signs_everyone_out(monkeypatch):
     monkeypatch.setenv("APP_SECRET", "test-secret")
     token = ft.issue_session()
     assert ft.valid_session(token)
     assert not ft.valid_session(token[:-2] + "xx") and not ft.valid_session("") and not ft.valid_session(None)
     assert not ft.valid_session(ft.issue_session(ttl_seconds=-5))
+    # Without APP_SECRET the key comes from the password: nothing is written to disk.
     monkeypatch.delenv("APP_SECRET")
-    made = ft._secret()
-    assert made == ft._secret() and (tmp_path / "secret").stat().st_mode & 0o077 == 0
+    monkeypatch.setenv("APP_PASSWORD", "first")
+    token = ft.issue_session()
+    assert ft.valid_session(token)
+    monkeypatch.setenv("APP_PASSWORD", "second")
+    assert not ft.valid_session(token)
+
+
+def test_where_projects_are_kept_is_reported(signed_in, monkeypatch, tmp_path):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("POSTGRES_URL", raising=False)
+    assert signed_in.get("/api/models").json()["storage"] == "disk"
+    # On Vercel with no database, projects can only go to /tmp, and the page warns about it.
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("DATA_DIR")
+    assert ft.storage() == "temporary" and str(ft._data()).startswith("/tmp/")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://example")
+    assert ft.storage() == "database"
 
 
 def test_the_browser_sees_model_names_and_never_the_provider(signed_in):

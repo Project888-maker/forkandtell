@@ -44,6 +44,7 @@ button { cursor: pointer }
 .chip { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); font: 500 12px/24px var(--mono); color: var(--dim); text-decoration: none; display: inline-flex; align-items: center; gap: 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none } .chip.behind i { background: var(--warn) }
 
+.notice { flex: none; padding: 8px 14px; background: var(--sunk); border-bottom: 1px solid var(--line); color: var(--warn); font-size: 13px }
 main { flex: 1; min-height: 0; display: flex }
 .view { flex: 1; min-width: 0; min-height: 0; display: flex }
 
@@ -146,6 +147,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
   <button class="btn quiet" id="signout" type="button">Sign out</button>
 </header>
 
+<div class="notice" id="notice" hidden>Projects are not being kept yet: this server has no database connected, so they disappear when it restarts. Connect a Postgres database to keep them.</div>
 <main>
   <section class="view" id="v-build">
     <div class="start" id="start">
@@ -463,8 +465,8 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   // ---------------------------------------------------------------- start
   IDEAS.forEach((text) => { const b = el('button', '', text); b.type = 'button'; b.onclick = () => { $('idea').value = text; $('idea').focus(); }; $('ideas').appendChild(b); });
   function setModel(key) { S.model = key; try { localStorage.setItem('ft-model', key); } catch (e) {} [$('model1'), $('model2')].forEach((s) => { s.value = key; }); }
-  api('models').then(({ models, deploy }) => {
-    S.models = models; S.canDeploy = deploy;
+  api('models').then(({ models, deploy, storage }) => {
+    S.models = models; S.canDeploy = deploy; $('notice').hidden = storage !== 'temporary';
     [$('model1'), $('model2')].forEach((s) => { models.forEach((m) => { const o = el('option', '', m.label); o.value = m.key; s.appendChild(o); }); s.onchange = () => setModel(s.value); });
     let kept = ''; try { kept = localStorage.getItem('ft-model') || ''; } catch (e) {}
     setModel(models.some((m) => m.key === kept) ? kept : models[0].key);

@@ -8,6 +8,9 @@ GET/POST /api/projects    the saved builds; GET/PUT/DELETE /api/projects/{id} fo
 POST /api/projects/{id}/deploy   put the newest version online as its own website (Vercel)
 GET  /api/explore         the builds that were published to Explore
 
+It runs as a service on a server (projects kept in files under DATA_DIR) or on
+Vercel (projects kept in the Postgres database named by DATABASE_URL).
+
 The browser only ever sees model names. The key and the provider stay here:
 models are served through ANYMODEL_API_KEY, and no answer or error names the
 provider. Everything that spends money needs a signed-in session and is capped
@@ -31,6 +34,7 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool as _io
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 
 load_dotenv()
@@ -80,8 +84,22 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+def _db_url() -> str:
+    """The Postgres database projects are kept in, when there is one (Vercel sets this for a connected database)."""
+    return (os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or "").strip()
+
+
+def storage() -> str:
+    """Where projects are kept: "database", "disk", or "temporary" (a host with no disk of its own and no database)."""
+    if _db_url():
+        return "database"
+    return "temporary" if os.getenv("VERCEL") and not os.getenv("DATA_DIR") else "disk"
+
+
 def _data() -> Path:
-    path = Path(os.getenv("DATA_DIR", "") or "data").resolve()
+    # On Vercel only /tmp can be written, and it is emptied whenever the function restarts.
+    default = "/tmp/forkandtell" if storage() == "temporary" else "data"
+    path = Path(os.getenv("DATA_DIR", "") or default).resolve()
     (path / "projects").mkdir(parents=True, exist_ok=True)
     return path
 
@@ -100,21 +118,11 @@ def _within(times: collections.deque[float], window: float, limit: int) -> bool:
 # ---------------------------------------------------------------- signing in
 
 def _secret() -> bytes:
-    """APP_SECRET, else a random secret kept in the data folder (0600)."""
+    """APP_SECRET, else a key made from the password, so changing the password signs everyone out."""
     configured = os.getenv("APP_SECRET", "").strip()
     if configured:
         return configured.encode()
-    path = _data() / "secret"
-    try:
-        value = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        value = ""
-    if not value:
-        value = secrets.token_urlsafe(32)
-        path.write_text(value, encoding="utf-8")
-        with suppress(OSError):
-            path.chmod(0o600)
-    return value.encode()
+    return hashlib.sha256(b"forkandtell-session:" + os.getenv("APP_PASSWORD", "").encode()).digest()
 
 
 def issue_session(ttl_seconds: int = SESSION_SECONDS) -> str:
@@ -193,7 +201,7 @@ async def models(request: Request):
     if not _signed_in(request):
         return _refused()
     return {"models": [{"key": key, "label": label} for key, label, _ in MODELS],
-            "deploy": bool(os.getenv("VERCEL_TOKEN", "").strip())}
+            "deploy": bool(os.getenv("VERCEL_TOKEN", "").strip()), "storage": storage()}
 
 
 # ---------------------------------------------------------------- writing
@@ -314,24 +322,77 @@ _ID = re.compile(r"^[a-f0-9]{12}$")
 _LABELS = {key: label for key, label, _ in MODELS}
 
 
-def _file(project_id: str) -> Path | None:
-    return _data() / "projects" / f"{project_id}.json" if _ID.match(project_id or "") else None
+_schema_ready = False
+
+
+def _pg():
+    """A connection to the projects table, made on first use."""
+    import psycopg
+
+    global _schema_ready
+    conn = psycopg.connect(_db_url(), autocommit=True, connect_timeout=10)
+    if not _schema_ready:
+        conn.execute("CREATE TABLE IF NOT EXISTS ft_projects "
+                     "(id text PRIMARY KEY, updated bigint NOT NULL DEFAULT 0, doc jsonb NOT NULL)")
+        _schema_ready = True
+    return conn
+
+
+def _file(project_id: str) -> Path:
+    return _data() / "projects" / f"{project_id}.json"
 
 
 def load_project(project_id: str) -> dict | None:
-    path = _file(project_id)
+    if not _ID.match(project_id or ""):
+        return None
+    if _db_url():
+        with _pg() as conn:
+            row = conn.execute("SELECT doc FROM ft_projects WHERE id = %s", (project_id,)).fetchone()
+        return row[0] if row else None
     try:
-        return json.loads(path.read_text(encoding="utf-8")) if path else None
+        return json.loads(_file(project_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
 
 def _save(project: dict) -> dict:
+    if _db_url():
+        from psycopg.types.json import Jsonb
+
+        with _pg() as conn:
+            conn.execute("INSERT INTO ft_projects (id, updated, doc) VALUES (%s, %s, %s) "
+                         "ON CONFLICT (id) DO UPDATE SET updated = EXCLUDED.updated, doc = EXCLUDED.doc",
+                         (project["id"], int(project.get("updated", 0)), Jsonb(project)))
+        return project
     path = _file(project["id"])
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(project, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
     return project
+
+
+def delete_stored(project_id: str) -> bool:
+    if not _ID.match(project_id or ""):
+        return False
+    if _db_url():
+        with _pg() as conn:
+            return conn.execute("DELETE FROM ft_projects WHERE id = %s RETURNING id", (project_id,)).fetchone() is not None
+    path = _file(project_id)
+    if not path.exists():
+        return False
+    path.unlink()
+    return True
+
+
+def _all_projects() -> list[dict]:
+    if _db_url():
+        with _pg() as conn:
+            return [row[0] for row in conn.execute("SELECT doc FROM ft_projects ORDER BY updated DESC").fetchall()]
+    found = []
+    for path in (_data() / "projects").glob("*.json"):
+        with suppress(OSError, ValueError):
+            found.append(json.loads(path.read_text(encoding="utf-8")))
+    return sorted(found, key=lambda p: p.get("updated", 0), reverse=True)
 
 
 def _clean_versions(given) -> list[dict] | None:
@@ -358,14 +419,6 @@ def _summary(project: dict) -> dict:
             "live": (project.get("live") or {}).get("url", ""), "fork_of": project.get("fork_of") or ""}
 
 
-def _all_projects() -> list[dict]:
-    found = []
-    for path in (_data() / "projects").glob("*.json"):
-        with suppress(OSError, ValueError):
-            found.append(json.loads(path.read_text(encoding="utf-8")))
-    return sorted(found, key=lambda p: p.get("updated", 0), reverse=True)
-
-
 def _apply(project: dict, body: dict) -> str | None:
     """Put what the browser sent into the project. Returns what is wrong, if anything."""
     if "versions" in body:
@@ -385,7 +438,7 @@ def _apply(project: dict, body: dict) -> str | None:
 async def list_projects(request: Request):
     if not _signed_in(request):
         return _refused()
-    return {"projects": [_summary(p) for p in _all_projects()]}
+    return {"projects": [_summary(p) for p in await _io(_all_projects)]}
 
 
 @app.post("/api/projects")
@@ -401,19 +454,19 @@ async def create_project(request: Request):
     project = {"id": secrets.token_hex(6), "name": "Untitled", "created": int(time.time()), "versions": [],
                "published": False, "live": None}
     fork = str(body.get("fork_of") or "")
-    if _ID.match(fork) and load_project(fork):
+    if _ID.match(fork) and await _io(load_project, fork):
         project["fork_of"] = fork
     wrong = _apply(project, body)
     if wrong:
         return JSONResponse({"error": wrong}, status_code=400)
-    return _save(project)
+    return await _io(_save, project)
 
 
 @app.get("/api/projects/{project_id}")
 async def get_project(project_id: str, request: Request):
     if not _signed_in(request):
         return _refused()
-    project = load_project(project_id)
+    project = await _io(load_project, project_id)
     return project if project else JSONResponse({"error": "not found"}, status_code=404)
 
 
@@ -421,7 +474,7 @@ async def get_project(project_id: str, request: Request):
 async def update_project(project_id: str, request: Request):
     if not _signed_in(request):
         return _refused()
-    project = load_project(project_id)
+    project = await _io(load_project, project_id)
     if not project:
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
@@ -431,17 +484,15 @@ async def update_project(project_id: str, request: Request):
     wrong = _apply(project, body) if isinstance(body, dict) else "nothing to save"
     if wrong:
         return JSONResponse({"error": wrong}, status_code=400)
-    return _save(project)
+    return await _io(_save, project)
 
 
 @app.delete("/api/projects/{project_id}")
 async def delete_project(project_id: str, request: Request):
     if not _signed_in(request):
         return _refused()
-    path = _file(project_id)
-    if not path or not path.exists():
+    if not await _io(delete_stored, project_id):
         return JSONResponse({"error": "not found"}, status_code=404)
-    path.unlink()
     return {"ok": True}
 
 
@@ -449,7 +500,7 @@ async def delete_project(project_id: str, request: Request):
 async def explore(request: Request):
     if not _signed_in(request):
         return _refused()
-    return {"projects": [_summary(p) for p in _all_projects() if p.get("published")]}
+    return {"projects": [_summary(p) for p in await _io(_all_projects) if p.get("published")]}
 
 
 # ---------------------------------------------------------------- deploy
@@ -495,7 +546,7 @@ async def deploy_site(name: str, code: str) -> str:
 async def deploy(project_id: str, request: Request):
     if not _signed_in(request):
         return _refused()
-    project = load_project(project_id)
+    project = await _io(load_project, project_id)
     if not project or not project.get("versions"):
         return JSONResponse({"error": "There is no finished build to put online."}, status_code=404)
     if not _within(_deploys, 86400, _int_env("DEPLOYS_PER_DAY", 20)):
@@ -509,7 +560,7 @@ async def deploy(project_id: str, request: Request):
         logger.error("project %s could not be put online: %s", project_id, str(exc)[:300])
         return JSONResponse({"error": "The hosting service refused it. The reason is in the server log."}, status_code=502)
     project["live"] = {"name": name, "url": url, "version": len(project["versions"]), "at": int(time.time())}
-    _save(project)
+    await _io(_save, project)
     logger.info("project %s is live at %s", project_id, url)
     return {"url": url, "version": project["live"]["version"]}
 
