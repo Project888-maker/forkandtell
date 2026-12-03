@@ -412,7 +412,7 @@ Quality bar: this should look and feel like a finished product made by a careful
     t.scrollTop = t.scrollHeight;
   }
   function paintTop() {
-    const p = S.project, inBuild = S.view === 'build', app = isApp(p), has = inBuild && !!(p && (p.versions.length || app)), mine = has && !S.readonly && !app, asked = app ? (p.turnEls || []).length : 0;
+    const p = S.project, inBuild = S.view === 'build', app = isApp(p), has = inBuild && !!(p && (p.versions.length || app)), mine = has && !S.readonly && !app, asked = app ? (p.turnEls || []).length + (S.busy ? 1 : 0) : 0;
     $('pname').hidden = !has; if (has && document.activeElement !== $('pname')) $('pname').value = p.name || 'Untitled'; $('pname').readOnly = S.readonly;
     $('crumb').textContent = !inBuild ? S.view : app ? `app · ${asked} prompt${asked === 1 ? '' : 's'}` : has ? `${p.versions.length} version${p.versions.length === 1 ? '' : 's'}${p.published ? ' · published' : ''}${S.readonly ? ' · read-only' : ''}` : 'new build';
     $('deploy').hidden = !mine; $('publish').hidden = !mine || !p.id;
@@ -579,7 +579,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
         else if (m.calling) { fresh(); ui.say = null; ui.think = ''; const c = m.calling; if (!ui.cur[c.i]) { ui.cur[c.i] = logLine(log, '', 'now'); ui.order.push(c.i); }
           tool(ui.cur[c.i], TOOL[c.name] || c.name || '…', '', c.name === 'write_file' && c.n > 400 ? `${(c.n / 1000).toFixed(1)}k characters` : ''); }
         else if (m.call) { const li = ui.cur[ui.order[ui.next++]] || logLine(log, '', 'now'); tool(li, TOOL[m.call.name] || m.call.name, m.call.arg); ui.byId[m.call.id] = li; li.dataset.tool = m.call.name; }
-        else if (m.result) { const li = ui.byId[m.result.id]; ui.closed = true; if (li) { li.className = m.result.ok ? 'done' : 'warn'; if (!m.result.ok) li.appendChild(el('pre', '', String(m.result.tail).slice(-500))); }
+        else if (m.result) { const li = ui.byId[m.result.id]; ui.closed = true; if (li) { li.className = m.result.ok ? 'done' : 'warn'; if (m.result.secs >= 3) li.append(el('span', 'arg', ` ${m.result.secs}s`)); if (!m.result.ok) li.appendChild(el('pre', '', String(m.result.tail).slice(-500))); }
           if (m.preview) { p.preview = m.preview; p.up = true; $('appframe').dataset.url = ''; paintStage(); pane('preview'); } }
         else if (m.error) throw { code: String(m.error), why: m.why ? String(m.why) : '' };
         else if (m.done) { if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } return !!m.more; } } } }
