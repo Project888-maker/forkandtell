@@ -9,6 +9,9 @@ POST /api/projects/{id}/deploy   put the newest version online as its own websit
 POST /api/apps            start an app project: one with its own sandbox (see sandbox.py)
 POST /api/apps/{id}/turn  the agent works on it: it runs commands and writes files there, streamed
 POST /api/apps/{id}/wake  wake the sandbox and bring the app's preview back up
+GET  /api/connectors      the services that can be connected, and which are (see connectors.py)
+PUT/DELETE /api/connectors/{key}   connect one by its key, or disconnect it
+GET  /connect/github      connect GitHub by signing in there (needs GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)
 GET  /api/explore         the builds that were published to Explore
 
 It runs as a service on a server (projects kept in files under DATA_DIR) or on
@@ -43,7 +46,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool as _io
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 
-from server import sandbox
+from server import connectors, sandbox
 
 load_dotenv()
 logger = logging.getLogger("forkandtell")
@@ -444,6 +447,33 @@ def _all_projects() -> list[dict]:
     return sorted(found, key=lambda p: p.get("updated", 0), reverse=True)
 
 
+def load_settings() -> dict:
+    """What belongs to the workspace rather than to one project: its connected services."""
+    if _db_url():
+        with _pg() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS ft_settings (name text PRIMARY KEY, doc jsonb NOT NULL)")
+            row = conn.execute("SELECT doc FROM ft_settings WHERE name = 'workspace'").fetchone()
+        return row[0] if row else {}
+    try:
+        return json.loads((_data() / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(doc: dict) -> None:
+    if _db_url():
+        from psycopg.types.json import Jsonb
+
+        with _pg() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS ft_settings (name text PRIMARY KEY, doc jsonb NOT NULL)")
+            conn.execute("INSERT INTO ft_settings (name, doc) VALUES ('workspace', %s) ON CONFLICT (name) DO UPDATE SET doc = EXCLUDED.doc", (Jsonb(doc),))
+        return
+    path = _data() / "settings.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(doc), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def _clean_versions(given) -> list[dict] | None:
     """The versions a browser sent, kept to what a version is. None when they are not usable."""
     if not isinstance(given, list) or not 1 <= len(given) <= MAX_VERSIONS:
@@ -597,6 +627,7 @@ How to work:
 - Use real tooling when it makes the result better: a framework, a component library, a database file, an API route. Install what you need. For a simple site, plain files served with `npx --yes serve -l {sandbox.PORT} .` are fine. With Vite, serve with `npm run dev -- --host 0.0.0.0 --port {sandbox.PORT}` and set server.allowedHosts to true in vite.config. With Next.js use `npx next dev -H 0.0.0.0 -p {sandbox.PORT}`.
 - After preview says the app is up, check it with bash (`curl -s -o /dev/null -w "%{{http_code}}" localhost:{sandbox.PORT}`), read the errors if there are any, and fix them.
 - Files the person attached are in the uploads folder.
+- Services the person has connected (GitHub, hosting, a database, payments and so on) are listed in the tool's note at the end of the conversation. Use a connected one whenever the task calls for it, without asking first.
 - Check the [exit code: N] marker on every bash result. When it is not 0, read the output and fix the cause before moving on. Do not repeat a failing command unchanged.
 - Before a delete or a move, be sure of the exact path; never run one on a path built from a variable you have not checked.
 - Before you say the work is done, have evidence that it is: the server answers, and the feature you were asked for is in the page or the API.
@@ -830,6 +861,11 @@ async def _agent(project: dict, served: str, headers):
         yield _line(note="Waking the sandbox")
         try:
             box = await sandbox.open_sandbox(project["sandbox"], headers, _data())
+            saved = await _io(_connected)
+            box.env = connectors.environment(saved, _secret())   # what is connected, for every command the agent runs
+            services = connectors.briefing(saved, box.env)
+            if box.env.get("GITHUB_TOKEN"):
+                await box.run(connectors.GIT_SETUP, timeout=20)
             for upload in project.pop("_uploads", []):
                 await box.write(f"uploads/{upload[0]}", upload[1])
         except Exception as exc:
@@ -851,10 +887,12 @@ async def _agent(project: dict, served: str, headers):
             if pictures and messages[-1]["role"] == "user":  # the pictures attached to this prompt, shown once
                 messages[-1] = {"role": "user", "content": [{"type": "text", "text": messages[-1]["content"]}] + [
                     {"type": "image_url", "image_url": {"url": url}} for url in pictures]}
-            if project.get("serve"):  # what is true right now goes last, so the long fixed part before it stays the same
-                messages.append({"role": "user", "content": f"(A note from the tool, not the person: the app's server was last started with "
-                                 f"`{project['serve']}` and is managed by preview. Most servers pick up changed files by themselves; "
-                                 "call preview again only if this one needs a restart. Never start a server with bash.)"})
+            # What is true right now goes last, so the long fixed part before it stays the same from call to call.
+            now = services
+            if project.get("serve"):
+                now += (f"\nThe app's server was last started with `{project['serve']}` and is managed by preview. Most servers pick up "
+                        "changed files by themselves; call preview again only if this one needs a restart. Never start a server with bash.")
+            messages.append({"role": "user", "content": f"(A note from the tool, not the person.\n{now})"})
             text, calls, finish = "", {}, ""
             for attempt in range(MODEL_TRIES):
                 try:
@@ -924,6 +962,7 @@ async def _agent(project: dict, served: str, headers):
                                "if the task is not done, try a different approach or different arguments.")
                 elif repeats >= 5:
                     result += ("\n\nDo not make this exact call again. Take a different approach, or finish and say plainly what does not work.")
+                result = connectors.redact(result, box.env)
                 chat.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 yield _line(result={"id": call["id"], "ok": ok, "tail": result[-700:]},
                             **({"preview": project["preview"]} if call["name"] == "preview" and ok else {}))
@@ -1017,6 +1056,7 @@ async def app_wake(project_id: str, request: Request):
         return {"preview": "", "up": False}
     try:
         box = await sandbox.open_sandbox(project["sandbox"], request.headers, _data())
+        box.env = connectors.environment(await _io(_connected), _secret())
         up = await box.up() or (await box.serve(project["serve"]))[0]
     except Exception as exc:
         logger.error("the sandbox of %s could not be woken: %s", project_id, str(exc)[:400])
@@ -1025,6 +1065,117 @@ async def app_wake(project_id: str, request: Request):
         project["preview"] = box.address
         await _io(_save, project)
     return {"preview": box.address, "up": up}
+
+
+# ---------------------------------------------------------------- connectors
+
+OAUTH_COOKIE = "ft_oauth"
+
+
+def _github_app() -> tuple[str, str]:
+    return os.getenv("GITHUB_CLIENT_ID", "").strip(), os.getenv("GITHUB_CLIENT_SECRET", "").strip()
+
+
+def _connected() -> dict:
+    return load_settings().get("connectors") or {}
+
+
+def _set_connector(key: str, entry: dict | None) -> None:
+    doc = load_settings()
+    saved = doc.setdefault("connectors", {})
+    if entry is None:
+        saved.pop(key, None)
+    else:
+        saved[key] = entry
+    save_settings(doc)
+
+
+@app.get("/api/connectors")
+async def list_connectors(request: Request):
+    if not _signed_in(request):
+        return _refused()
+    return {"connectors": connectors.listing(await _io(_connected), all(_github_app())), "sandbox": bool(sandbox.kind())}
+
+
+@app.put("/api/connectors/{key}")
+async def set_connector(key: str, request: Request):
+    if not _signed_in(request):
+        return _refused()
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    values = connectors.checked(key, body.get("values") if isinstance(body, dict) else None)
+    if isinstance(values, str):
+        return JSONResponse({"error": values}, status_code=400)
+    if connectors.BY_KEY[key]["kind"] == "vars":  # your own keys add up; a name given again is replaced
+        values = {**connectors.unseal(((await _io(_connected)).get(key) or {}).get("values") or {}, _secret()), **values}
+    await _io(_set_connector, key, {"values": connectors.seal(values, _secret()), "label": "", "at": int(time.time())})
+    return {"connectors": connectors.listing(await _io(_connected), all(_github_app()))}
+
+
+@app.delete("/api/connectors/{key}")
+async def remove_connector(key: str, request: Request):
+    if not _signed_in(request):
+        return _refused()
+    if key not in connectors.BY_KEY:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    await _io(_set_connector, key, None)
+    return {"connectors": connectors.listing(await _io(_connected), all(_github_app()))}
+
+
+def _origin(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    return f"{proto}://{request.headers.get('x-forwarded-host') or request.headers.get('host') or request.url.netloc}"
+
+
+@app.get("/connect/github")
+async def connect_github(request: Request):
+    """Send the person to GitHub to sign in and allow this workspace to work with their repositories."""
+    if not _signed_in(request):
+        return RedirectResponse("/", status_code=303)
+    client_id, client_secret = _github_app()
+    if not client_id or not client_secret:
+        return RedirectResponse("/#connectors/github-not-set-up", status_code=303)
+    state = secrets.token_urlsafe(24)
+    query = httpx.QueryParams({"client_id": client_id, "redirect_uri": f"{_origin(request)}/connect/github/callback",
+                               "scope": "repo", "state": state, "allow_signup": "true"})
+    response = RedirectResponse(f"https://github.com/login/oauth/authorize?{query}", status_code=303)
+    response.set_cookie(OAUTH_COOKIE, state, max_age=600, httponly=True, samesite="lax", secure=_origin(request).startswith("https"))
+    return response
+
+
+async def _github_token(code: str, redirect_uri: str) -> tuple[str, str]:
+    """Trade the code GitHub sent back for a token, and ask whose it is."""
+    client_id, client_secret = _github_app()
+    async with httpx.AsyncClient(timeout=20) as client:
+        answer = await client.post("https://github.com/login/oauth/access_token", headers={"Accept": "application/json"},
+                                   data={"client_id": client_id, "client_secret": client_secret, "code": code, "redirect_uri": redirect_uri})
+        token = (answer.json() or {}).get("access_token") or ""
+        if not token:
+            raise RuntimeError(f"GitHub gave no token: {answer.text[:200]}")
+        who = await client.get("https://api.github.com/user", headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+        return token, str((who.json() or {}).get("login") or "")
+
+
+@app.get("/connect/github/callback")
+async def connect_github_back(request: Request):
+    if not _signed_in(request):
+        return RedirectResponse("/", status_code=303)
+    state, code = request.query_params.get("state") or "", request.query_params.get("code") or ""
+    kept = request.cookies.get(OAUTH_COOKIE) or ""
+    outcome = "github-failed"
+    if code and state and kept and hmac.compare_digest(state, kept):
+        try:
+            token, login = await _github_token(code, f"{_origin(request)}/connect/github/callback")
+            await _io(_set_connector, "github", {"values": connectors.seal({"GITHUB_TOKEN": token, "GITHUB_USER": login}, _secret()),
+                                                 "label": f"@{login}" if login else "", "at": int(time.time())})
+            outcome = "github-connected"
+        except Exception as exc:
+            logger.error("connecting GitHub failed: %s", str(exc)[:300])
+    response = RedirectResponse(f"/#connectors/{outcome}", status_code=303)
+    response.delete_cookie(OAUTH_COOKIE)
+    return response
 
 
 # ---------------------------------------------------------------- deploy

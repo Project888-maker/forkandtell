@@ -156,13 +156,21 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
 
 /* explore */
 .page { flex: 1; overflow-y: auto; padding: 26px 22px 60px }
-.page > div { width: min(940px, 100%); margin: 0 auto; display: grid; gap: 18px }
+.page > div { width: min(940px, 100%); margin: 0 auto; display: grid; gap: 18px; align-content: start }
 .page h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.02em } .page .lead { margin: 4px 0 0; color: var(--dim) }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px }
 .card { text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 14px; display: grid; gap: 8px; align-content: start }
 .card:hover { border-color: var(--line-2) } .card h2 { margin: 0; font-size: 14px; font-weight: 600 }
 .card p { margin: 0; color: var(--dim); font: 400 12.5px/1.5 var(--mono); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden }
 .card .meta { font: 400 11.5px/1.4 var(--mono); color: var(--faint); display: flex; flex-wrap: wrap; gap: 4px 10px }
+.conn { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 14px; display: grid; gap: 10px; align-content: start }
+.conn.on { border-color: var(--line-2) } .conn header { display: flex; align-items: center; gap: 8px } .conn h2 { margin: 0; font-size: 14px; font-weight: 600 }
+.conn .state { margin-left: auto; font: 500 11.5px/1 var(--mono); color: var(--faint); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
+.conn.on .state { color: var(--ok) } .conn.on .state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none }
+.conn p { margin: 0; color: var(--dim); font-size: 13px } .conn .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center } .conn .acts small { color: var(--faint); font: 400 11.5px/1.4 var(--mono) }
+.conn form { display: grid; gap: 8px } .conn form[hidden] { display: none } .conn label { display: grid; gap: 4px; font: 500 12px/1.3 var(--mono); color: var(--dim) } .conn label small { color: var(--faint); font-weight: 400 }
+.conn input { height: 32px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--bg); color: var(--ink); padding: 0 9px; font: 400 12.5px/1 var(--mono); min-width: 0; width: 100% }
+.conn .pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 8px } .conn .names { font: 400 12px/1.6 var(--mono); color: var(--dim); overflow-wrap: anywhere }
 .toast { position: fixed; left: 50%; bottom: 18px; transform: translate(-50%, 10px); background: var(--ink); color: var(--bg); padding: 8px 13px; border-radius: 8px; font: 500 12.5px/1.4 var(--mono); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; max-width: calc(100% - 32px); z-index: 60 }
 .toast.on { opacity: 1; transform: translate(-50%, 0) }
 .scrim { display: none }
@@ -187,6 +195,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
   <div class="cap">Sessions</div>
   <div class="sessions" id="sessions"></div>
   <div class="foot">
+    <button type="button" id="to-connectors">Connectors</button>
     <button type="button" id="to-explore">Explore</button>
     <button type="button" id="signout">Sign out</button>
   </div>
@@ -256,6 +265,10 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
       </div>
     </section>
 
+    <section class="view page" id="v-connectors" hidden><div>
+      <div><h1>Connectors</h1><p class="lead">Connect a service once. The agent then uses it in every app project whenever the work calls for it, without asking. Keys are kept encrypted and are never shown again, not even to the model.</p></div>
+      <div class="cards" id="clist"></div>
+    </div></section>
     <section class="view page" id="v-explore" hidden><div>
       <div><h1>Explore</h1><p class="lead">Published builds. Open one to read its transcript, prompt by prompt, and fork it from any step.</p></div>
       <div class="cards" id="elist"></div>
@@ -405,7 +418,7 @@ Quality bar: this should look and feel like a finished product made by a careful
   function paintTop() {
     const p = S.project, inBuild = S.view === 'build', app = isApp(p), has = inBuild && !!(p && (p.versions.length || app)), mine = has && !S.readonly && !app, asked = app ? (p.turnEls || []).length : 0;
     $('pname').hidden = !has; if (has && document.activeElement !== $('pname')) $('pname').value = p.name || 'Untitled'; $('pname').readOnly = S.readonly;
-    $('crumb').textContent = !inBuild ? 'explore' : app ? `app · ${asked} prompt${asked === 1 ? '' : 's'}` : has ? `${p.versions.length} version${p.versions.length === 1 ? '' : 's'}${p.published ? ' · published' : ''}${S.readonly ? ' · read-only' : ''}` : 'new build';
+    $('crumb').textContent = !inBuild ? S.view : app ? `app · ${asked} prompt${asked === 1 ? '' : 's'}` : has ? `${p.versions.length} version${p.versions.length === 1 ? '' : 's'}${p.published ? ' · published' : ''}${S.readonly ? ' · read-only' : ''}` : 'new build';
     $('deploy').hidden = !mine; $('publish').hidden = !mine || !p.id;
     const live = has && p.live && p.live.url; $('live').hidden = !live;
     if (live) { const behind = p.live.version < p.versions.length; $('live').href = p.live.url; $('live').className = behind ? 'chip behind' : 'chip'; $('live').querySelector('span').textContent = p.live.url.replace(/^https:\/\//, ''); $('live').title = behind ? 'The live site is an older version. Deploy to update it.' : 'Live';
@@ -667,7 +680,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     { k: '/code', d: 'show index.html', run: () => tabTo('code') }, { k: '/preview', d: 'show the running build', run: () => tabTo('preview') },
     { k: '/phone', d: 'preview at phone size', run: () => sizeTo('phone') }, { k: '/desktop', d: 'preview at full size', run: () => sizeTo('desktop') },
     { k: '/copy', d: 'copy index.html', run: () => $('copy').click() }, { k: '/reload', d: 'restart the preview', run: () => $('reload').click() },
-    { k: '/stop', d: 'stop the build that is running', run: () => S.ctl && S.ctl.abort() }, { k: '/explore', d: 'see published builds', run: () => go('explore') },
+    { k: '/stop', d: 'stop the build that is running', run: () => S.ctl && S.ctl.abort() }, { k: '/connectors', d: 'connect GitHub and other services', run: () => go('connectors') }, { k: '/explore', d: 'see published builds', run: () => go('explore') },
   ];
   function openPop(items, box) {
     popItems = items; popAt = 0; popBox = box; pop.textContent = ''; if (!items.length) return closePop();
@@ -710,10 +723,11 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   // ---------------------------------------------------------------- views
   function go(view) {
     S.view = view; $('v-build').hidden = view !== 'build'; $('v-explore').hidden = view !== 'explore'; $('to-explore').setAttribute('aria-current', view === 'explore'); document.body.classList.remove('nav');
-    if (view === 'build') paintBuild(); else { paintTop(); listExplore(); }
+    $('v-connectors').hidden = view !== 'connectors'; $('to-connectors').setAttribute('aria-current', view === 'connectors');
+    if (view === 'build') paintBuild(); else { paintTop(); if (view === 'explore') listExplore(); else listConnectors(); }
   }
   function fresh(quiet) { if (S.busy) { if (S.ctl) S.ctl.abort(); toast('Stopped the build that was running.'); return setTimeout(() => { S.busy = false; fresh(quiet); }, 150); } S.project = null; S.readonly = false; S.viewing = -1; show(''); $('appframe').removeAttribute('src'); $('appframe').dataset.url = ''; history.replaceState(null, '', '#'); paintThread(); go('build'); if (!quiet) $('idea').focus(); }
-  $('new').onclick = () => fresh(); $('to-explore').onclick = () => go('explore');
+  $('new').onclick = () => fresh(); $('to-explore').onclick = () => go('explore'); $('to-connectors').onclick = () => go('connectors');
   $('menu').onclick = () => document.body.classList.toggle('nav'); $('scrim').onclick = () => document.body.classList.remove('nav');
   async function open(id, readonly) {
     if (S.busy) { go('build'); return toast('A build is running. Stop it (esc) before opening another session.'); }
@@ -735,6 +749,33 @@ Only name programs you are confident exist and are widely used. Prefer free ones
         card.append(el('h2', '', p.name), el('p', '', `› ${p.first}`), meta); card.onclick = () => open(p.id, true); box.appendChild(card); });
     } catch (e) { box.appendChild(el('div', 'blank', e.message)); }
   }
+  // ---------------------------------------------------------------- connectors
+  function paintConnectors(list, opened) {
+    const box = $('clist'); box.textContent = '';
+    list.forEach((c) => {
+      const card = el('div', `conn${c.connected ? ' on' : ''}`), head = el('header'), acts = el('div', 'acts');
+      head.append(el('h2', '', c.name), el('span', 'state', c.connected ? (c.label || 'connected') : 'not connected')); card.append(head, el('p', '', c.does));
+      const change = async (method, body) => { try { paintConnectors((await api(`connectors/${c.key}`, method, body)).connectors); toast(method === 'DELETE' ? `${c.name} disconnected.` : `${c.name} connected. The agent can use it now.`); } catch (e) { toast(e.message); } };
+      const off = () => { const b = el('button', 'btn ghost', 'Disconnect'); b.type = 'button'; b.onclick = () => change('DELETE'); return b; };
+      if (c.kind === 'oauth') {
+        if (c.connected) acts.append(off());
+        else if (c.available) { const b = el('a', 'btn primary', `Connect ${c.name}`); b.href = 'connect/github'; acts.append(b); }
+        else acts.append(el('small', '', 'Needs one-time setup on the server: GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET.'));
+      } else {
+        const vars = c.kind === 'vars', form = el('form'); form.hidden = opened !== c.key;
+        if (vars) { if (c.names.length) card.append(el('div', 'names', c.names.join('  '))); const pair = el('div', 'pair'), n = el('input'), v = el('input'); n.placeholder = 'MAPS_API_KEY'; n.setAttribute('aria-label', 'Name'); n.autocapitalize = 'characters'; n.spellcheck = false; v.placeholder = 'value'; v.type = 'password'; v.setAttribute('aria-label', 'Value'); v.autocomplete = 'off'; pair.append(n, v); form.append(pair);
+          form.onsubmit = (e) => { e.preventDefault(); change('PUT', { values: { [n.value.trim().toUpperCase()]: v.value } }); }; }
+        else { c.fields.forEach((f) => { const l = el('label', '', f.label), i = el('input'); i.type = /URL/.test(f.env) && !/DATABASE/.test(f.env) ? 'text' : 'password'; i.name = f.env; i.autocomplete = 'off'; i.required = true; l.append(i, el('small', '', f.hint)); form.append(l); });
+          form.onsubmit = (e) => { e.preventDefault(); change('PUT', { values: Object.fromEntries([...form.querySelectorAll('input')].map((i) => [i.name, i.value])) }); }; }
+        const save = el('button', 'btn primary', 'Save'); form.append(save);
+        const open = el('button', c.connected ? 'btn' : 'btn primary', vars ? 'Add a key' : c.connected ? 'Replace key' : `Connect ${c.name}`); open.type = 'button'; open.onclick = () => { form.hidden = !form.hidden; if (!form.hidden) form.querySelector('input').focus(); };
+        acts.append(open); if (c.connected) acts.append(off()); card.append(form);
+      }
+      card.insertBefore(acts, card.querySelector('form')); box.appendChild(card);
+    });
+  }
+  async function listConnectors() { try { const r = await api('connectors'); paintConnectors(r.connectors); if (!r.sandbox) toast('Connectors are used by app projects, which are not set up on this server.'); } catch (e) { $('clist').textContent = ''; $('clist').appendChild(el('div', 'blank', e.message)); } }
+  const BACK = { 'github-connected': 'GitHub connected. The agent can use it now.', 'github-failed': 'GitHub was not connected. Try again.', 'github-not-set-up': 'GitHub sign-in is not set up on the server yet.' };
   $('signout').onclick = async () => { await fetch('logout', { method: 'POST' }); location.reload(); };
 
   // ---------------------------------------------------------------- start
@@ -747,7 +788,8 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     let kept = ''; try { kept = localStorage.getItem('ft-model') || ''; } catch (e) {}
     setModel(models.some((m) => m.key === kept) ? kept : models[0].key);
     await loadSessions(); hello();
-    const m = location.hash.match(/^#p\/([a-f0-9]{12})$/); if (m) open(m[1]); else go('build');
+    const m = location.hash.match(/^#p\/([a-f0-9]{12})$/), c = location.hash.match(/^#connectors(?:\/([a-z-]+))?$/);
+    if (c) { history.replaceState(null, '', '#'); go('connectors'); if (BACK[c[1]]) toast(BACK[c[1]]); } else if (m) open(m[1]); else go('build');
   }, (e) => toast(e.message));
   go('build');
 })();
