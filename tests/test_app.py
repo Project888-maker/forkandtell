@@ -94,6 +94,7 @@ def test_where_projects_are_kept_is_reported(signed_in, monkeypatch, tmp_path):
 
 def test_the_browser_sees_model_names_and_never_the_provider(signed_in):
     data = signed_in.get("/api/models").json()
+    assert [m["key"] for m in data["models"] if not m["vision"]] == ["deepseek-4.1"]
     assert [m["label"] for m in data["models"]] == ["Claude Fable 5.2", "Claude Opus 5.5", "Astra 6.2", "Sol 6.2", "DeepSeek V4.1 Flash"]
     assert data["deploy"] is True
     for text in (json.dumps(data), signed_in.get("/").text):
@@ -299,3 +300,76 @@ def test_an_answer_with_no_words_is_asked_for_again_then_reported_as_empty(signe
     assert len(sent) == 2 and all(body["reasoning_effort"] == "low" and body["stream"] for body in sent)
     again = _lines(signed_in.post("/api/write", json={"model": "opus-5.5", "input": "x"}))
     assert again == [{"r": "hm"}, {"t": "ok"}, {"done": True, "truncated": False}]
+
+
+PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+
+def test_attached_pictures_reach_a_model_that_can_see_and_no_other(signed_in, monkeypatch):
+    seen = []
+
+    async def fake(model, text, max_tokens, images=()):
+        seen.append((model, images))
+        yield "t", "ok"
+        yield "end", "stop"
+
+    monkeypatch.setattr(ft, "_deltas", fake)
+    signed_in.post("/api/write", json={"model": "opus-5.5", "input": "like this", "images": [PIXEL]})
+    signed_in.post("/api/write", json={"model": "deepseek-4.1", "input": "like this", "images": [PIXEL]})
+    signed_in.post("/api/write", json={"model": "opus-5.5", "input": "plan", "quick": True, "images": [PIXEL]})
+    assert seen == [("cc/claude-opus-5-5", (PIXEL,)), ("ds/deepseek-v4.1-flash", ()), (ft.QUICK_MODEL, ())]
+    for bad in (["https://example.com/a.png"], ["data:text/html;base64,AAAA"], [PIXEL] * 5, "nope"):
+        assert signed_in.post("/api/write", json={"model": "opus-5.5", "input": "x", "images": bad}).status_code == 400
+
+
+def test_a_picture_is_sent_to_the_model_as_a_picture(signed_in, monkeypatch):
+    sent = []
+
+    class FakeStream:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def aiter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}'
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def stream(self, method, url, headers=None, json=None):
+            sent.append(json)
+            return FakeStream()
+
+    monkeypatch.setattr(ft.httpx, "AsyncClient", FakeClient)
+    signed_in.post("/api/write", json={"model": "sol-6.2", "input": "match this", "images": [PIXEL]})
+    assert sent[0]["messages"][0]["content"] == [{"type": "text", "text": "match this"},
+                                                 {"type": "image_url", "image_url": {"url": PIXEL}}]
+
+
+def test_attached_pictures_are_kept_with_the_project_and_put_into_the_live_site(signed_in, monkeypatch):
+    sent = []
+
+    async def fake(name, code):
+        sent.append(code)
+        return f"https://{name}.vercel.app"
+
+    monkeypatch.setattr(ft, "deploy_site", fake)
+    page = '<html><img src="asset:logo.png"><img src="asset:logo.png.bak"></html>'
+    made = signed_in.post("/api/projects", json={"versions": [{"say": "a", "code": page}], "assets": {"logo.png": PIXEL}}).json()
+    assert made["assets"] == {"logo.png": PIXEL}
+    signed_in.post(f"/api/projects/{made['id']}/deploy")
+    assert sent == [f'<html><img src="{PIXEL}"><img src="{PIXEL}.bak"></html>']
+    for bad in ({"../x": PIXEL}, {"logo.png": "https://example.com/x.png"}, {f"a{i}.png": PIXEL for i in range(7)}, [PIXEL]):
+        assert signed_in.put(f"/api/projects/{made['id']}", json={"assets": bad}).status_code == 400
+    assert ft.with_assets("asset:a.png asset:a.png.x", {"a.png": "A", "a.png.x": "B"}) == "A B"

@@ -56,6 +56,13 @@ MODELS = [
     ("sol-6.2", "Sol 6.2", "cx/gpt-6.2-sol"),
     ("deepseek-4.1", "DeepSeek V4.1 Flash", "ds/deepseek-v4.1-flash"),
 ]
+# Models that cannot look at pictures: they are told an attachment's name, not shown it.
+NO_VISION = {"deepseek-4.1"}
+MAX_IMAGES = 4
+MAX_IMAGE_CHARS = 700_000          # one picture, as a data: address (the page shrinks pictures before sending)
+MAX_ASSETS = 6
+_IMAGE = re.compile(r"^data:image/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$")
+_ASSET_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}$")
 # The short plan shown while a build is thought through: a fast, cheap model.
 QUICK_MODEL = "ds/deepseek-v4.1-flash"
 # A model the provider lists but does not serve at the moment can be answered
@@ -202,7 +209,7 @@ def _refused() -> JSONResponse:
 async def models(request: Request):
     if not _signed_in(request):
         return _refused()
-    return {"models": [{"key": key, "label": label} for key, label, _ in MODELS],
+    return {"models": [{"key": key, "label": label, "vision": key not in NO_VISION} for key, label, _ in MODELS],
             "deploy": bool(os.getenv("VERCEL_TOKEN", "").strip()), "storage": storage()}
 
 
@@ -220,13 +227,16 @@ def _key() -> str:
     return os.getenv("ANYMODEL_API_KEY", "").strip()
 
 
-async def _deltas(model: str, text: str, max_tokens: int):
+async def _deltas(model: str, text: str, max_tokens: int, images: tuple[str, ...] = ()):
     """("r", reasoning) and ("t", text) as the model produces them, then ("end", finish_reason)."""
     base = (os.getenv("ANYMODEL_BASE_URL", "").strip() or "https://anymodel.org/v1").rstrip("/")
     # Light thinking: with the default depth, Claude Opus 5.5 thought for over five minutes on a build
     # and wrote nothing (3 Dec 2026); with "low" it finished in about a minute and a half.
     payload = {"model": model, "stream": True, "max_tokens": max_tokens, "reasoning_effort": "low",
                "messages": [{"role": "user", "content": text}]}
+    if images:  # the pictures the person attached, for the model to look at
+        payload["messages"][0]["content"] = [{"type": "text", "text": text}] + [
+            {"type": "image_url", "image_url": {"url": url}} for url in images]
     headers = {"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=15)) as client:
         async with client.stream("POST", f"{base}/chat/completions", headers=headers, json=payload) as response:
@@ -266,7 +276,7 @@ def _line(**fields) -> bytes:
     return (json.dumps(fields, ensure_ascii=False) + "\n").encode()
 
 
-async def _stream(model: str, text: str, max_tokens: int):
+async def _stream(model: str, text: str, max_tokens: int, images: tuple[str, ...] = ()):
     """One answer as lines of JSON: {"r": reasoning} and {"t": text} ..., then {"done": true} or {"error": code}."""
     global _running
     _running += 1
@@ -280,7 +290,7 @@ async def _stream(model: str, text: str, max_tokens: int):
             # that thought for half a minute was cut off with nothing written, and worked on the next try).
             for again in (False, True):
                 try:
-                    async for kind, value in _deltas(attempt, text, max_tokens):
+                    async for kind, value in _deltas(attempt, text, max_tokens, **({"images": images} if images else {})):
                         if kind == "t":
                             wrote = True
                             yield _line(t=value)
@@ -321,6 +331,12 @@ async def write(request: Request):
     served = QUICK_MODEL if quick else {key: model for key, _, model in MODELS}.get(str(body.get("model")))
     if not served:
         return JSONResponse({"error": "invalid_request"}, status_code=400)
+    images = body.get("images") or []
+    if (not isinstance(images, list) or len(images) > MAX_IMAGES
+            or any(not isinstance(u, str) or len(u) > MAX_IMAGE_CHARS or not _IMAGE.match(u) for u in images)):
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    if quick or str(body.get("model")) in NO_VISION:
+        images = []
     if not _key():
         logger.error("ANYMODEL_API_KEY is not set, so nothing can be built")
         return JSONResponse({"error": "unavailable"}, status_code=503)
@@ -329,7 +345,7 @@ async def write(request: Request):
         return StreamingResponse(iter([_line(error="busy")]), **ndjson)
     if not quick and not _within(_writes, 3600, _int_env("BUILDS_PER_HOUR", 40)):
         return StreamingResponse(iter([_line(error="limit")]), **ndjson)
-    return StreamingResponse(_stream(served, text, 2000 if quick else 24000), **ndjson)
+    return StreamingResponse(_stream(served, text, 2000 if quick else 24000, tuple(images)), **ndjson)
 
 
 # ---------------------------------------------------------------- projects
@@ -442,6 +458,13 @@ def _apply(project: dict, body: dict) -> str | None:
         if versions is None:
             return "a project needs at least one finished version"
         project["versions"] = versions
+    if "assets" in body:
+        assets = body["assets"]
+        if (not isinstance(assets, dict) or len(assets) > MAX_ASSETS or any(
+                not isinstance(k, str) or not _ASSET_NAME.match(k) or not isinstance(v, str)
+                or len(v) > MAX_IMAGE_CHARS or not _IMAGE.match(v) for k, v in assets.items())):
+            return "the attached pictures could not be kept"
+        project["assets"] = assets
     if "name" in body:
         project["name"] = re.sub(r"\s+", " ", str(body["name"])).strip()[:60] or "Untitled"
     if "published" in body:
@@ -521,6 +544,13 @@ async def explore(request: Request):
 
 # ---------------------------------------------------------------- deploy
 
+def with_assets(code: str, assets: dict | None) -> str:
+    """A build names an attached picture as asset:NAME; here the picture itself is put in its place."""
+    for name, url in sorted((assets or {}).items(), key=lambda item: -len(item[0])):
+        code = code.replace(f"asset:{name}", url)
+    return code
+
+
 def site_name(title: str) -> str:
     """A web address for a build: its name, kept to letters and digits, plus a few random characters."""
     slug = re.sub(r"[^a-z0-9]+", "-", (title or "").lower()).strip("-")[:28].strip("-") or "build"
@@ -571,7 +601,7 @@ async def deploy(project_id: str, request: Request):
     # A project keeps one address: deploying again updates the same site.
     name = live.get("name") or site_name(project.get("name") or "")
     try:
-        url = await deploy_site(name, project["versions"][-1]["code"])
+        url = await deploy_site(name, with_assets(project["versions"][-1]["code"], project.get("assets")))
     except Exception as exc:
         logger.error("project %s could not be put online: %s", project_id, str(exc)[:300])
         return JSONResponse({"error": "The hosting service refused it. The reason is in the server log."}, status_code=502)
