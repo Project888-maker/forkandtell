@@ -1,0 +1,229 @@
+"""The server: signing in, model names only, streamed writing, projects, and deploying."""
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from server import app as ft
+
+PAGE = "<!doctype html><html><head><title>Tip Splitter</title></head><body>hi</body></html>"
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("APP_PASSWORD", "open sesame")
+    monkeypatch.setenv("APP_SECRET", "test-secret")
+    monkeypatch.setenv("ANYMODEL_API_KEY", "test-key")
+    monkeypatch.setenv("VERCEL_TOKEN", "test-vercel")
+    for counter in (ft._writes, ft._deploys, ft._logins):
+        counter.clear()
+    return TestClient(ft.app)
+
+
+@pytest.fixture
+def signed_in(client):
+    assert client.post("/login", json={"password": "open sesame"}).status_code == 200
+    return client
+
+
+def _lines(response):
+    return [json.loads(line) for line in response.text.splitlines() if line.strip()]
+
+
+def test_the_app_is_behind_the_password(client):
+    assert "Sign in" in client.get("/").text
+    for method, path in (("get", "/api/models"), ("get", "/api/projects"), ("get", "/api/explore"), ("post", "/api/write")):
+        assert getattr(client, method)(path).status_code == 401
+    assert client.post("/login", json={"password": "wrong"}).status_code == 401
+    assert "Sign in" in client.get("/").text
+    assert client.post("/login", json={"password": "open sesame"}).status_code == 200
+    assert "What do you want to build?" in client.get("/").text
+    client.post("/logout")
+    assert client.get("/api/models").status_code == 401
+
+
+def test_nobody_signs_in_without_a_password_set_and_guessing_is_slowed(client, monkeypatch):
+    monkeypatch.delenv("APP_PASSWORD")
+    assert client.post("/login", json={"password": ""}).status_code == 503
+    monkeypatch.setenv("APP_PASSWORD", "open sesame")
+    codes = [client.post("/login", json={"password": "guess"}).status_code for _ in range(14)]
+    assert codes[:12] == [401] * 12 and codes[12:] == [429, 429]
+
+
+def test_sessions_are_signed_and_expire(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("APP_SECRET", "test-secret")
+    token = ft.issue_session()
+    assert ft.valid_session(token)
+    assert not ft.valid_session(token[:-2] + "xx") and not ft.valid_session("") and not ft.valid_session(None)
+    assert not ft.valid_session(ft.issue_session(ttl_seconds=-5))
+    monkeypatch.delenv("APP_SECRET")
+    made = ft._secret()
+    assert made == ft._secret() and (tmp_path / "secret").stat().st_mode & 0o077 == 0
+
+
+def test_the_browser_sees_model_names_and_never_the_provider(signed_in):
+    data = signed_in.get("/api/models").json()
+    assert [m["label"] for m in data["models"]] == ["Claude Fable 5.2", "Claude Opus 5.5", "Astra 6.2", "Sol 6.2", "DeepSeek V4.1 Flash"]
+    assert data["deploy"] is True
+    for text in (json.dumps(data), signed_in.get("/").text):
+        low = text.lower()
+        for hidden in ("anymodel", "cc/claude", "cx/gpt", "ds/deepseek", "test-key"):
+            assert hidden not in low
+
+
+def test_the_chosen_model_writes_and_a_cut_off_answer_says_so(signed_in, monkeypatch):
+    asked = []
+
+    async def fake(model, text, max_tokens):
+        asked.append((model, text, max_tokens))
+        yield "t", "<html>"
+        yield "t", "</html>"
+        yield "end", "length"
+
+    monkeypatch.setattr(ft, "_deltas", fake)
+    response = signed_in.post("/api/write", json={"model": "sol-6.2", "input": "a clock"})
+    assert _lines(response) == [{"t": "<html>"}, {"t": "</html>"}, {"done": True, "truncated": True}]
+    assert asked == [("cx/gpt-6.2-sol", "a clock", 24000)]
+    signed_in.post("/api/write", json={"model": "sol-6.2", "input": "plan", "quick": True})
+    assert asked[-1][0] == ft.QUICK_MODEL and asked[-1][2] == 900
+    assert signed_in.post("/api/write", json={"model": "cx/gpt-6.2-sol", "input": "x"}).status_code == 400
+    assert signed_in.post("/api/write", json={"model": "sol-6.2", "input": " "}).status_code == 400
+
+
+def test_an_unserved_model_can_be_answered_by_a_stand_in_and_the_page_is_told(signed_in, monkeypatch):
+    tried = []
+
+    async def fake(model, text, max_tokens):
+        tried.append(model)
+        if model == "cx/gpt-6.2-astra":
+            raise ft._Unavailable(model)
+        yield "t", "ok"
+        yield "end", "stop"
+
+    monkeypatch.setattr(ft, "_deltas", fake)
+    assert _lines(signed_in.post("/api/write", json={"model": "astra-6.2", "input": "x"})) == [{"error": "unavailable"}]
+    monkeypatch.setitem(ft.STAND_INS, "cx/gpt-6.2-astra", ("cx/gpt-6.2-sol", "Sol 6.2"))
+    lines = _lines(signed_in.post("/api/write", json={"model": "astra-6.2", "input": "x"}))
+    assert tried[-2:] == ["cx/gpt-6.2-astra", "cx/gpt-6.2-sol"]
+    assert lines[0] == {"note": "Astra 6.2 is unavailable right now. Sol 6.2 is writing instead."}
+    assert lines[1:] == [{"t": "ok"}, {"done": True, "truncated": False}]
+
+
+def test_a_failure_gives_a_code_and_never_the_providers_words(signed_in, monkeypatch):
+    async def fake(model, text, max_tokens):
+        yield "t", "half"
+        raise RuntimeError("HTTP 500: anymodel.org upstream sk-secret")
+
+    monkeypatch.setattr(ft, "_deltas", fake)
+    response = signed_in.post("/api/write", json={"model": "astra-6.2", "input": "x"})
+    assert _lines(response) == [{"t": "half"}, {"error": "upstream_error"}]
+    assert "anymodel" not in response.text and "sk-secret" not in response.text
+
+
+def test_the_hourly_limit_stops_builds_but_not_the_short_plan(signed_in, monkeypatch):
+    async def fake(model, text, max_tokens):
+        yield "t", "ok"
+        yield "end", "stop"
+
+    monkeypatch.setattr(ft, "_deltas", fake)
+    monkeypatch.setenv("BUILDS_PER_HOUR", "2")
+    send = lambda **extra: _lines(signed_in.post("/api/write", json={"model": "opus-5.5", "input": "x", **extra}))
+    assert send()[-1] == {"done": True, "truncated": False}
+    assert send()[-1] == {"done": True, "truncated": False}
+    assert send() == [{"error": "limit"}]
+    assert send(quick=True)[-1] == {"done": True, "truncated": False}
+
+
+def test_projects_are_saved_listed_renamed_published_and_deleted(signed_in):
+    assert signed_in.post("/api/projects", json={"name": "x"}).status_code == 400
+    assert signed_in.post("/api/projects", json={"versions": [{"say": "a", "code": " "}]}).status_code == 400
+    made = signed_in.post("/api/projects", json={"name": "Tip  Splitter", "versions": [{"say": "split a bill", "code": PAGE, "model": "sol-6.2", "junk": 1}]}).json()
+    pid = made["id"]
+    assert made["name"] == "Tip Splitter" and made["versions"][0].keys() == {"say", "code", "model", "at"}
+
+    more = made["versions"] + [{"say": "bigger buttons", "code": PAGE + "<!-- v2 -->", "model": "opus-5.5"}]
+    assert len(signed_in.put(f"/api/projects/{pid}", json={"versions": more}).json()["versions"]) == 2
+    listed = signed_in.get("/api/projects").json()["projects"]
+    assert [(p["name"], p["versions"], p["model"], p["first"]) for p in listed] == [("Tip Splitter", 2, "Claude Opus 5.5", "split a bill")]
+    assert "code" not in json.dumps(listed)
+
+    assert signed_in.get("/api/explore").json()["projects"] == []
+    assert signed_in.put(f"/api/projects/{pid}", json={"published": True}).json()["published"] is True
+    assert [p["id"] for p in signed_in.get("/api/explore").json()["projects"]] == [pid]
+
+    fork = signed_in.post("/api/projects", json={"fork_of": pid, "versions": made["versions"]}).json()
+    assert fork["fork_of"] == pid and fork["id"] != pid
+
+    assert signed_in.delete(f"/api/projects/{pid}").json() == {"ok": True}
+    assert signed_in.get(f"/api/projects/{pid}").status_code == 404
+    for bad in ("..%2Fsecret", "nope", "A" * 12):
+        assert signed_in.get(f"/api/projects/{bad}").status_code == 404
+
+
+def test_deploy_puts_the_newest_version_online_and_keeps_one_address(signed_in, monkeypatch):
+    sent = []
+
+    async def fake(name, code):
+        sent.append((name, code))
+        return f"https://{name}.vercel.app"
+
+    monkeypatch.setattr(ft, "deploy_site", fake)
+    pid = signed_in.post("/api/projects", json={"name": "Tip Splitter", "versions": [{"say": "a", "code": PAGE}]}).json()["id"]
+    first = signed_in.post(f"/api/projects/{pid}/deploy").json()
+    assert first["url"].startswith("https://ft-tip-splitter-") and first["version"] == 1 and sent[0][1] == PAGE
+
+    signed_in.put(f"/api/projects/{pid}", json={"versions": [{"say": "a", "code": PAGE}, {"say": "b", "code": PAGE + "<!-- v2 -->"}]})
+    second = signed_in.post(f"/api/projects/{pid}/deploy").json()
+    assert second == {"url": first["url"], "version": 2} and sent[1] == (sent[0][0], PAGE + "<!-- v2 -->")
+    assert signed_in.get(f"/api/projects/{pid}").json()["live"]["url"] == first["url"]
+
+    monkeypatch.setenv("DEPLOYS_PER_DAY", "2")
+    assert signed_in.post(f"/api/projects/{pid}/deploy").status_code == 429
+    assert signed_in.post("/api/projects/abcdefabcdef/deploy").status_code == 404
+
+
+def test_a_refused_deploy_keeps_the_reason_in_the_log(signed_in, monkeypatch):
+    async def fake(name, code):
+        raise RuntimeError("Vercel answered 403: token tok_secret")
+
+    monkeypatch.setattr(ft, "deploy_site", fake)
+    pid = signed_in.post("/api/projects", json={"versions": [{"say": "a", "code": PAGE}]}).json()["id"]
+    response = signed_in.post(f"/api/projects/{pid}/deploy")
+    assert response.status_code == 502 and "tok_secret" not in response.text
+
+
+def test_site_names_are_safe_web_addresses():
+    name = ft.site_name("Tip Splitter!! для друзей")
+    assert name.startswith("ft-tip-splitter-") and name == name.lower()
+    assert all(ch.isalnum() or ch == "-" for ch in name) and len(name) <= 42
+    assert ft.site_name("").startswith("ft-build-") and ft.site_name("Same") != ft.site_name("Same")
+
+
+def test_reasoning_is_passed_on_and_a_dropped_start_is_tried_once_more(signed_in, monkeypatch):
+    calls = []
+
+    async def fake(model, text, max_tokens):
+        calls.append(model)
+        if len(calls) == 1:
+            raise RuntimeError("Server disconnected without sending a response.")
+        yield "r", "First I will lay out the grid."
+        yield "t", "<html></html>"
+        yield "end", "stop"
+
+    monkeypatch.setattr(ft, "_deltas", fake)
+    lines = _lines(signed_in.post("/api/write", json={"model": "sol-6.2", "input": "x"}))
+    assert calls == ["cx/gpt-6.2-sol", "cx/gpt-6.2-sol"]
+    assert "Trying once more" in lines[0]["note"]
+    assert lines[1:] == [{"r": "First I will lay out the grid."}, {"t": "<html></html>"}, {"done": True, "truncated": False}]
+
+    async def always(model, text, max_tokens):
+        calls.append(model)
+        raise RuntimeError("down")
+        yield  # pragma: no cover
+
+    calls.clear()
+    monkeypatch.setattr(ft, "_deltas", always)
+    assert _lines(signed_in.post("/api/write", json={"model": "sol-6.2", "input": "x"}))[-1] == {"error": "upstream_error"}
+    assert len(calls) == 2

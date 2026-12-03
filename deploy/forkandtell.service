@@ -1,0 +1,24 @@
+# Fork & Tell as a service. Install:
+#   sudo cp deploy/forkandtell.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now forkandtell
+[Unit]
+Description=Fork & Tell (build small web apps by describing them)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=forkandtell
+Group=forkandtell
+WorkingDirectory=/srv/forkandtell
+EnvironmentFile=/srv/forkandtell/.env
+ExecStart=/srv/forkandtell/venv/bin/python -m server.app
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/forkandtell/data
+
+[Install]
+WantedBy=multi-user.target

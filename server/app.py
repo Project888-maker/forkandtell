@@ -1,0 +1,521 @@
+"""Fork & Tell: the server.
+
+GET  /                    the app (the sign-in page until signed in)
+POST /login, /logout      sign in with APP_PASSWORD; the session is a signed cookie
+GET  /api/models          the models people can pick, by name
+POST /api/write           one piece of writing by the chosen model, streamed as it is written
+GET/POST /api/projects    the saved builds; GET/PUT/DELETE /api/projects/{id} for one
+POST /api/projects/{id}/deploy   put the newest version online as its own website (Vercel)
+GET  /api/explore         the builds that were published to Explore
+
+The browser only ever sees model names. The key and the provider stay here:
+models are served through ANYMODEL_API_KEY, and no answer or error names the
+provider. Everything that spends money needs a signed-in session and is capped
+(BUILDS_PER_HOUR, DEPLOYS_PER_DAY, three pieces of writing at once).
+"""
+from __future__ import annotations
+
+import base64
+import collections
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import secrets
+import time
+from contextlib import suppress
+from pathlib import Path
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+
+load_dotenv()
+logger = logging.getLogger("forkandtell")
+app = FastAPI(title="Fork & Tell", docs_url=None, redoc_url=None, openapi_url=None)
+
+WEB = Path(__file__).resolve().parent.parent / "web"
+SESSION_SECONDS = 30 * 24 * 3600
+COOKIE = "ft_session"
+MAX_INPUT_CHARS = 240_000
+MAX_CODE_CHARS = 600_000
+MAX_VERSIONS = 60
+
+# What people pick: (key the page sends, name they see, model that answers).
+MODELS = [
+    ("fable-5.2", "Claude Fable 5.2", "cc/claude-fable-5-2"),
+    ("opus-5.5", "Claude Opus 5.5", "cc/claude-opus-5-5"),
+    ("astra-6.2", "Astra 6.2", "cx/gpt-6.2-astra"),
+    ("sol-6.2", "Sol 6.2", "cx/gpt-6.2-sol"),
+    ("deepseek-4.1", "DeepSeek V4.1 Flash", "ds/deepseek-v4.1-flash"),
+]
+# The short plan shown while a build is thought through: a fast, cheap model.
+QUICK_MODEL = "ds/deepseek-v4.1-flash"
+# A model the provider lists but does not serve at the moment can be answered
+# by a named relative, and the page says so: {model: (stand-in, its name)}.
+# Empty for now. On 3 Dec 2026 "ds/deepseek-v4.1-flash-uncensored" answered 404
+# and "glm/glm-5.3-flash-uncensored" 503, so neither is offered yet.
+STAND_INS: dict[str, tuple[str, str]] = {}
+
+# The page may load its fonts and, inside a build, the three.js library. A build
+# runs in a sandboxed frame under this same policy, so it cannot call any server.
+CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
+       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; "
+       "img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; "
+       "base-uri 'self'; form-action 'self'")
+
+_running = 0
+_writes: collections.deque[float] = collections.deque()
+_deploys: collections.deque[float] = collections.deque()
+_logins: collections.deque[float] = collections.deque()
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.getenv(name, "") or default))
+    except ValueError:
+        return default
+
+
+def _data() -> Path:
+    path = Path(os.getenv("DATA_DIR", "") or "data").resolve()
+    (path / "projects").mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _within(times: collections.deque[float], window: float, limit: int) -> bool:
+    """True, and counted, when one more is allowed in the window."""
+    now = time.time()
+    while times and times[0] < now - window:
+        times.popleft()
+    if len(times) >= limit:
+        return False
+    times.append(now)
+    return True
+
+
+# ---------------------------------------------------------------- signing in
+
+def _secret() -> bytes:
+    """APP_SECRET, else a random secret kept in the data folder (0600)."""
+    configured = os.getenv("APP_SECRET", "").strip()
+    if configured:
+        return configured.encode()
+    path = _data() / "secret"
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        value = ""
+    if not value:
+        value = secrets.token_urlsafe(32)
+        path.write_text(value, encoding="utf-8")
+        with suppress(OSError):
+            path.chmod(0o600)
+    return value.encode()
+
+
+def issue_session(ttl_seconds: int = SESSION_SECONDS) -> str:
+    raw = json.dumps({"k": "session", "exp": int(time.time()) + ttl_seconds}, separators=(",", ":")).encode()
+    signature = hmac.new(_secret(), raw, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(raw + signature).decode().rstrip("=")
+
+
+def valid_session(token: str | None) -> bool:
+    if not token or len(token) > 512:
+        return False
+    try:
+        packed = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        raw, signature = packed[:-32], packed[-32:]
+        if not hmac.compare_digest(signature, hmac.new(_secret(), raw, hashlib.sha256).digest()):
+            return False
+        payload = json.loads(raw)
+        return payload.get("k") == "session" and int(payload.get("exp", 0)) >= time.time()
+    except (ValueError, TypeError):
+        return False
+
+
+def _signed_in(request: Request) -> bool:
+    return valid_session(request.cookies.get(COOKIE))
+
+
+def _page(name: str, status: int = 200) -> HTMLResponse:
+    return HTMLResponse((WEB / name).read_text(encoding="utf-8"), status_code=status,
+                        headers={"Cache-Control": "no-store", "Content-Security-Policy": CSP,
+                                 "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/")
+async def home(request: Request):
+    return _page("index.html" if _signed_in(request) else "login.html")
+
+
+@app.post("/login")
+async def login(request: Request):
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    wanted = os.getenv("APP_PASSWORD", "")
+    if not wanted:
+        return JSONResponse({"error": "APP_PASSWORD is not set on the server, so nobody can sign in yet."}, status_code=503)
+    if not _within(_logins, 300, 12):
+        return JSONResponse({"error": "Too many tries. Wait five minutes."}, status_code=429)
+    given = str(body.get("password") or "") if isinstance(body, dict) else ""
+    if not hmac.compare_digest(given.encode(), wanted.encode()):
+        return JSONResponse({"error": "That password is not right."}, status_code=401)
+    response = JSONResponse({"ok": True})
+    secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(COOKIE, issue_session(), max_age=SESSION_SECONDS, httponly=True, samesite="lax", secure=secure)
+    return response
+
+
+@app.post("/logout")
+async def logout():
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(COOKIE)
+    return response
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"ok": True}
+
+
+def _refused() -> JSONResponse:
+    return JSONResponse({"error": "session_expired"}, status_code=401)
+
+
+@app.get("/api/models")
+async def models(request: Request):
+    if not _signed_in(request):
+        return _refused()
+    return {"models": [{"key": key, "label": label} for key, label, _ in MODELS],
+            "deploy": bool(os.getenv("VERCEL_TOKEN", "").strip())}
+
+
+# ---------------------------------------------------------------- writing
+
+class _Unavailable(Exception):
+    """The provider does not serve this model right now."""
+
+
+def _key() -> str:
+    return os.getenv("ANYMODEL_API_KEY", "").strip()
+
+
+async def _deltas(model: str, text: str, max_tokens: int):
+    """("r", reasoning) and ("t", text) as the model produces them, then ("end", finish_reason)."""
+    base = (os.getenv("ANYMODEL_BASE_URL", "").strip() or "https://anymodel.org/v1").rstrip("/")
+    payload = {"model": model, "stream": True, "max_tokens": max_tokens,
+               "messages": [{"role": "user", "content": text}]}
+    headers = {"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=15)) as client:
+        async with client.stream("POST", f"{base}/chat/completions", headers=headers, json=payload) as response:
+            if response.status_code in (404, 503):
+                raise _Unavailable(model)
+            if response.status_code != 200:
+                body = (await response.aread())[:300]
+                raise RuntimeError(f"HTTP {response.status_code}: {body!r}")
+            finish = ""
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    choice = (json.loads(data).get("choices") or [{}])[0]
+                except ValueError:
+                    continue
+                delta = choice.get("delta") or {}
+                thought = delta.get("reasoning_content") or delta.get("reasoning")
+                if isinstance(thought, str) and thought:
+                    yield "r", thought
+                piece = delta.get("content")
+                if piece:
+                    yield "t", piece
+                finish = choice.get("finish_reason") or finish
+            yield "end", finish
+
+
+def _line(**fields) -> bytes:
+    return (json.dumps(fields, ensure_ascii=False) + "\n").encode()
+
+
+async def _stream(model: str, text: str, max_tokens: int):
+    """One answer as lines of JSON: {"r": reasoning} and {"t": text} ..., then {"done": true} or {"error": code}."""
+    global _running
+    _running += 1
+    wrote = False
+    try:
+        for attempt in (model, *(STAND_INS.get(model, ())[:1])):
+            if attempt != model:
+                stood_for = next(label for _, label, served in MODELS if served == model)
+                yield _line(note=f"{stood_for} is unavailable right now. {STAND_INS[model][1]} is writing instead.")
+            # A connection that drops before the first word is tried once more (3 Dec 2026: a model
+            # that thought for half a minute was cut off with nothing written, and worked on the next try).
+            for again in (False, True):
+                try:
+                    async for kind, value in _deltas(attempt, text, max_tokens):
+                        if kind == "t":
+                            wrote = True
+                            yield _line(t=value)
+                        elif kind == "r":
+                            yield _line(r=value)
+                        else:
+                            yield _line(done=True, truncated=value == "length")
+                    return
+                except _Unavailable:
+                    logger.warning("the provider does not serve %s right now", attempt)
+                    break
+                except Exception as exc:  # the page gets a code; the detail stays in the log
+                    logger.warning("writing with %s failed after %s: %s", attempt, "some text" if wrote else "no text", str(exc)[:300])
+                    if wrote or again:
+                        yield _line(error="upstream_error")
+                        return
+                    yield _line(note="The connection dropped before anything was written. Trying once more.")
+        yield _line(error="unavailable")
+    finally:
+        _running -= 1
+
+
+@app.post("/api/write")
+async def write(request: Request):
+    if not _signed_in(request):
+        return _refused()
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    text = body.get("input") if isinstance(body, dict) else None
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_INPUT_CHARS:
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    quick = bool(body.get("quick"))
+    served = QUICK_MODEL if quick else {key: model for key, _, model in MODELS}.get(str(body.get("model")))
+    if not served:
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    if not _key():
+        logger.error("ANYMODEL_API_KEY is not set, so nothing can be built")
+        return JSONResponse({"error": "unavailable"}, status_code=503)
+    ndjson = {"media_type": "application/x-ndjson", "headers": {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}}
+    if _running >= 3:
+        return StreamingResponse(iter([_line(error="busy")]), **ndjson)
+    if not quick and not _within(_writes, 3600, _int_env("BUILDS_PER_HOUR", 40)):
+        return StreamingResponse(iter([_line(error="limit")]), **ndjson)
+    return StreamingResponse(_stream(served, text, 900 if quick else 24000), **ndjson)
+
+
+# ---------------------------------------------------------------- projects
+
+_ID = re.compile(r"^[a-f0-9]{12}$")
+_LABELS = {key: label for key, label, _ in MODELS}
+
+
+def _file(project_id: str) -> Path | None:
+    return _data() / "projects" / f"{project_id}.json" if _ID.match(project_id or "") else None
+
+
+def load_project(project_id: str) -> dict | None:
+    path = _file(project_id)
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) if path else None
+    except (OSError, ValueError):
+        return None
+
+
+def _save(project: dict) -> dict:
+    path = _file(project["id"])
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(project, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+    return project
+
+
+def _clean_versions(given) -> list[dict] | None:
+    """The versions a browser sent, kept to what a version is. None when they are not usable."""
+    if not isinstance(given, list) or not 1 <= len(given) <= MAX_VERSIONS:
+        return None
+    versions = []
+    for item in given:
+        if not isinstance(item, dict):
+            return None
+        say, code = item.get("say"), item.get("code")
+        if not isinstance(say, str) or not isinstance(code, str) or not code.strip() or len(code) > MAX_CODE_CHARS:
+            return None
+        versions.append({"say": say[:4000], "code": code, "model": str(item.get("model") or "")[:40],
+                         "at": int(item.get("at") or time.time())})
+    return versions
+
+
+def _summary(project: dict) -> dict:
+    versions = project.get("versions") or []
+    return {"id": project["id"], "name": project.get("name") or "Untitled", "updated": project.get("updated", 0),
+            "versions": len(versions), "model": _LABELS.get(versions[-1]["model"], "") if versions else "",
+            "first": versions[0]["say"][:200] if versions else "", "published": bool(project.get("published")),
+            "live": (project.get("live") or {}).get("url", ""), "fork_of": project.get("fork_of") or ""}
+
+
+def _all_projects() -> list[dict]:
+    found = []
+    for path in (_data() / "projects").glob("*.json"):
+        with suppress(OSError, ValueError):
+            found.append(json.loads(path.read_text(encoding="utf-8")))
+    return sorted(found, key=lambda p: p.get("updated", 0), reverse=True)
+
+
+def _apply(project: dict, body: dict) -> str | None:
+    """Put what the browser sent into the project. Returns what is wrong, if anything."""
+    if "versions" in body:
+        versions = _clean_versions(body["versions"])
+        if versions is None:
+            return "a project needs at least one finished version"
+        project["versions"] = versions
+    if "name" in body:
+        project["name"] = re.sub(r"\s+", " ", str(body["name"])).strip()[:60] or "Untitled"
+    if "published" in body:
+        project["published"] = bool(body["published"])
+    project["updated"] = int(time.time())
+    return None
+
+
+@app.get("/api/projects")
+async def list_projects(request: Request):
+    if not _signed_in(request):
+        return _refused()
+    return {"projects": [_summary(p) for p in _all_projects()]}
+
+
+@app.post("/api/projects")
+async def create_project(request: Request):
+    if not _signed_in(request):
+        return _refused()
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or "versions" not in body:
+        return JSONResponse({"error": "a project needs at least one finished version"}, status_code=400)
+    project = {"id": secrets.token_hex(6), "name": "Untitled", "created": int(time.time()), "versions": [],
+               "published": False, "live": None}
+    fork = str(body.get("fork_of") or "")
+    if _ID.match(fork) and load_project(fork):
+        project["fork_of"] = fork
+    wrong = _apply(project, body)
+    if wrong:
+        return JSONResponse({"error": wrong}, status_code=400)
+    return _save(project)
+
+
+@app.get("/api/projects/{project_id}")
+async def get_project(project_id: str, request: Request):
+    if not _signed_in(request):
+        return _refused()
+    project = load_project(project_id)
+    return project if project else JSONResponse({"error": "not found"}, status_code=404)
+
+
+@app.put("/api/projects/{project_id}")
+async def update_project(project_id: str, request: Request):
+    if not _signed_in(request):
+        return _refused()
+    project = load_project(project_id)
+    if not project:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    wrong = _apply(project, body) if isinstance(body, dict) else "nothing to save"
+    if wrong:
+        return JSONResponse({"error": wrong}, status_code=400)
+    return _save(project)
+
+
+@app.delete("/api/projects/{project_id}")
+async def delete_project(project_id: str, request: Request):
+    if not _signed_in(request):
+        return _refused()
+    path = _file(project_id)
+    if not path or not path.exists():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    path.unlink()
+    return {"ok": True}
+
+
+@app.get("/api/explore")
+async def explore(request: Request):
+    if not _signed_in(request):
+        return _refused()
+    return {"projects": [_summary(p) for p in _all_projects() if p.get("published")]}
+
+
+# ---------------------------------------------------------------- deploy
+
+def site_name(title: str) -> str:
+    """A web address for a build: its name, kept to letters and digits, plus a few random characters."""
+    slug = re.sub(r"[^a-z0-9]+", "-", (title or "").lower()).strip("-")[:28].strip("-") or "build"
+    return f"ft-{slug}-{secrets.token_hex(3)}"
+
+
+async def deploy_site(name: str, code: str) -> str:
+    """Put one HTML page online as a Vercel site called `name` and return its address."""
+    token = os.getenv("VERCEL_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("VERCEL_TOKEN is not set on the server")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=60) as client:
+        team = ""
+        with suppress(Exception):
+            team = str((await client.get("https://api.vercel.com/v2/team", headers=headers)).json().get("id") or "")
+        scope = {"teamId": team} if team else {}
+        response = await client.post(
+            "https://api.vercel.com/v13/deployments", headers=headers,
+            params={"skipAutoDetectionConfirmation": "1", **scope},
+            json={"name": name, "target": "production", "projectSettings": {"framework": None},
+                  "files": [{"file": "index.html", "data": code}]},
+        )
+        if response.status_code not in (200, 201):
+            raise RuntimeError(f"Vercel answered {response.status_code}: {response.text[:200]}")
+        made = response.json()
+        # Some team plans put a login wall in front of new sites; take it down so the link works for anyone.
+        with suppress(Exception):
+            await client.patch(f"https://api.vercel.com/v9/projects/{name}", headers=headers, params=scope,
+                               json={"ssoProtection": None})
+    aliases = [a for a in (made.get("alias") or []) if isinstance(a, str)]
+    host = min(aliases, key=len) if aliases else made.get("url")
+    if not host:
+        raise RuntimeError("Vercel did not return an address")
+    return f"https://{host}"
+
+
+@app.post("/api/projects/{project_id}/deploy")
+async def deploy(project_id: str, request: Request):
+    if not _signed_in(request):
+        return _refused()
+    project = load_project(project_id)
+    if not project or not project.get("versions"):
+        return JSONResponse({"error": "There is no finished build to put online."}, status_code=404)
+    if not _within(_deploys, 86400, _int_env("DEPLOYS_PER_DAY", 20)):
+        return JSONResponse({"error": "Today's limit of deploys is reached."}, status_code=429)
+    live = project.get("live") or {}
+    # A project keeps one address: deploying again updates the same site.
+    name = live.get("name") or site_name(project.get("name") or "")
+    try:
+        url = await deploy_site(name, project["versions"][-1]["code"])
+    except Exception as exc:
+        logger.error("project %s could not be put online: %s", project_id, str(exc)[:300])
+        return JSONResponse({"error": "The hosting service refused it. The reason is in the server log."}, status_code=502)
+    project["live"] = {"name": name, "url": url, "version": len(project["versions"]), "at": int(time.time())}
+    _save(project)
+    logger.info("project %s is live at %s", project_id, url)
+    return {"url": url, "version": project["live"]["version"]}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    logging.basicConfig(level=logging.INFO)
+    uvicorn.run(app, host=os.getenv("HOST", "127.0.0.1"), port=_int_env("PORT", 8100), log_level="info")
