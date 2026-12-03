@@ -560,3 +560,15 @@ def test_the_agent_gets_what_is_connected_and_never_sees_it_printed(signed_in, m
     note = seen[0][-1]["content"]
     assert "GitHub: git clone, pull and push to github.com work as @octo" in note and "Not connected: Vercel" in note
     assert "gho_secret" not in json.dumps(seen) and "gho_secret" not in json.dumps(signed_in.get(f"/api/projects/{made['id']}").json())
+
+
+def test_a_sandbox_that_will_not_start_says_why_without_leaking_a_token(signed_in, monkeypatch):
+    monkeypatch.setenv("SANDBOX", "local")
+
+    async def refused(name, headers=None, data_dir=None):
+        raise RuntimeError("VERCEL_TOKEN: HTTP 403: Not authorized for tok_abcdefghijklmnopqrstuvwxyz0123456789ABCD")
+
+    monkeypatch.setattr(ft.sandbox, "open_sandbox", refused)
+    made = signed_in.post("/api/apps").json()
+    events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "text": "Go"}))
+    assert events[-1]["error"] == "sandbox" and "HTTP 403: Not authorized" in events[-1]["why"] and "abcdefghij" not in events[-1]["why"]
