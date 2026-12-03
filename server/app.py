@@ -64,11 +64,13 @@ QUICK_MODEL = "ds/deepseek-v4.1-flash"
 # and "glm/glm-5.3-flash-uncensored" 503, so neither is offered yet.
 STAND_INS: dict[str, tuple[str, str]] = {}
 
-# The page may load its fonts and, inside a build, the three.js library. A build
-# runs in a sandboxed frame under this same policy, so it cannot call any server.
-CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
-       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; "
-       "img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; "
+# What the page, and a build inside it, may load. A build runs in a sandboxed frame under this same
+# policy: it gets a toolkit of well-known libraries, fonts, photos and map tiles, and it cannot call
+# any server (connect-src), read this app's cookie, or reach the page around it.
+_LIBS = "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com"
+CSP = (f"default-src 'self'; script-src 'self' 'unsafe-inline' {_LIBS} https://cdn.tailwindcss.com; "
+       f"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com {_LIBS}; font-src https://fonts.gstatic.com {_LIBS} data:; "
+       "img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; "
        "base-uri 'self'; form-action 'self'")
 
 _running = 0
@@ -210,6 +212,10 @@ class _Unavailable(Exception):
     """The provider does not serve this model right now."""
 
 
+class _Empty(Exception):
+    """The answer ended without a single word."""
+
+
 def _key() -> str:
     return os.getenv("ANYMODEL_API_KEY", "").strip()
 
@@ -217,7 +223,9 @@ def _key() -> str:
 async def _deltas(model: str, text: str, max_tokens: int):
     """("r", reasoning) and ("t", text) as the model produces them, then ("end", finish_reason)."""
     base = (os.getenv("ANYMODEL_BASE_URL", "").strip() or "https://anymodel.org/v1").rstrip("/")
-    payload = {"model": model, "stream": True, "max_tokens": max_tokens,
+    # Light thinking: with the default depth, Claude Opus 5.5 thought for over five minutes on a build
+    # and wrote nothing (3 Dec 2026); with "low" it finished in about a minute and a half.
+    payload = {"model": model, "stream": True, "max_tokens": max_tokens, "reasoning_effort": "low",
                "messages": [{"role": "user", "content": text}]}
     headers = {"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=15)) as client:
@@ -227,6 +235,7 @@ async def _deltas(model: str, text: str, max_tokens: int):
             if response.status_code != 200:
                 body = (await response.aread())[:300]
                 raise RuntimeError(f"HTTP {response.status_code}: {body!r}")
+            wrote = False
             finish = ""
             async for line in response.aiter_lines():
                 if not line.startswith("data:"):
@@ -244,8 +253,12 @@ async def _deltas(model: str, text: str, max_tokens: int):
                     yield "r", thought
                 piece = delta.get("content")
                 if piece:
+                    wrote = True
                     yield "t", piece
                 finish = choice.get("finish_reason") or finish
+            if not wrote:
+                # The provider sometimes closes a stream having sent nothing at all.
+                raise _Empty(model)
             yield "end", finish
 
 
@@ -280,11 +293,14 @@ async def _stream(model: str, text: str, max_tokens: int):
                     logger.warning("the provider does not serve %s right now", attempt)
                     break
                 except Exception as exc:  # the page gets a code; the detail stays in the log
-                    logger.warning("writing with %s failed after %s: %s", attempt, "some text" if wrote else "no text", str(exc)[:300])
+                    empty = isinstance(exc, _Empty)
+                    logger.warning("writing with %s failed after %s: %s", attempt, "some text" if wrote else "no text",
+                                   "it ended without a word" if empty else str(exc)[:300])
                     if wrote or again:
-                        yield _line(error="upstream_error")
+                        yield _line(error="empty" if empty else "upstream_error")
                         return
-                    yield _line(note="The connection dropped before anything was written. Trying once more.")
+                    yield _line(note="Nothing came back. Asking once more." if empty
+                                else "The connection dropped before anything was written. Trying once more.")
         yield _line(error="unavailable")
     finally:
         _running -= 1
@@ -313,7 +329,7 @@ async def write(request: Request):
         return StreamingResponse(iter([_line(error="busy")]), **ndjson)
     if not quick and not _within(_writes, 3600, _int_env("BUILDS_PER_HOUR", 40)):
         return StreamingResponse(iter([_line(error="limit")]), **ndjson)
-    return StreamingResponse(_stream(served, text, 900 if quick else 24000), **ndjson)
+    return StreamingResponse(_stream(served, text, 2000 if quick else 24000), **ndjson)
 
 
 # ---------------------------------------------------------------- projects

@@ -116,7 +116,7 @@ def test_the_chosen_model_writes_and_a_cut_off_answer_says_so(signed_in, monkeyp
     assert _lines(response) == [{"t": "<html>"}, {"t": "</html>"}, {"done": True, "truncated": True}]
     assert asked == [("cx/gpt-6.2-sol", "a clock", 24000)]
     signed_in.post("/api/write", json={"model": "sol-6.2", "input": "plan", "quick": True})
-    assert asked[-1][0] == ft.QUICK_MODEL and asked[-1][2] == 900
+    assert asked[-1][0] == ft.QUICK_MODEL and asked[-1][2] == 2000
     assert signed_in.post("/api/write", json={"model": "cx/gpt-6.2-sol", "input": "x"}).status_code == 400
     assert signed_in.post("/api/write", json={"model": "sol-6.2", "input": " "}).status_code == 400
 
@@ -256,3 +256,46 @@ def test_reasoning_is_passed_on_and_a_dropped_start_is_tried_once_more(signed_in
     monkeypatch.setattr(ft, "_deltas", always)
     assert _lines(signed_in.post("/api/write", json={"model": "sol-6.2", "input": "x"}))[-1] == {"error": "upstream_error"}
     assert len(calls) == 2
+
+
+def test_an_answer_with_no_words_is_asked_for_again_then_reported_as_empty(signed_in, monkeypatch):
+    sent = []
+
+    class FakeStream:
+        status_code = 200
+
+        def __init__(self, lines):
+            self.lines = lines
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def aiter_lines(self):
+            for line in self.lines:
+                yield line
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def stream(self, method, url, headers=None, json=None):
+            sent.append(json)
+            words = [] if len(sent) < 3 else ['data: {"choices":[{"delta":{"reasoning_content":"hm"}}]}',
+                                              'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}']
+            return FakeStream([": keep-alive", *words, "data: [DONE]"])
+
+    monkeypatch.setattr(ft.httpx, "AsyncClient", FakeClient)
+    first = _lines(signed_in.post("/api/write", json={"model": "opus-5.5", "input": "x"}))
+    assert "Asking once more" in first[0]["note"] and first[-1] == {"error": "empty"}
+    assert len(sent) == 2 and all(body["reasoning_effort"] == "low" and body["stream"] for body in sent)
+    again = _lines(signed_in.post("/api/write", json={"model": "opus-5.5", "input": "x"}))
+    assert again == [{"r": "hm"}, {"t": "ok"}, {"done": True, "truncated": False}]

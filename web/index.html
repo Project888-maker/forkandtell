@@ -4,200 +4,240 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Fork & Tell</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap">
 <style>
-/* A working tool, not a poster: a quiet neutral frame, small type, hairline borders, one accent.
-   The conversation and its work log sit on the left; what was built fills the right. */
+/* An agent console. Three columns: sessions, the transcript of what the agent does, and the thing it
+   built. The transcript is set in monospace and reads like a terminal session: one line per action,
+   its detail hanging underneath. Dark first, like the tools it borrows from; light follows the system. */
 :root {
-  --bg: #f6f7f9; --panel: #ffffff; --sunk: #eef0f3; --line: #e1e4e9; --line-2: #cfd4dc;
-  --ink: #10141a; --dim: #5d6673; --faint: #8b93a0; --accent: #2f5bea; --accent-soft: #e8edff; --on-accent: #ffffff;
-  --ok: #157f3d; --warn: #a15c07; --err: #b42318; --stage: #dfe3e9;
-  --sans: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif; --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
-  --r: 8px;
+  color-scheme: dark;
+  --bg: #0b0c0e; --side: #0e1012; --panel: #121418; --raise: #181b20; --line: #22262d; --line-2: #313742;
+  --ink: #e4e7eb; --dim: #9aa3af; --faint: #626b78; --accent: #8fb4ff; --accent-soft: rgba(143, 180, 255, .12); --on-accent: #0b0c0e;
+  --ok: #6fcf8e; --warn: #e5b567; --err: #ff8a80; --stage: #050607; --user: #15181d;
+  --sans: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif; --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
-@media (prefers-color-scheme: dark) { :root {
-  --bg: #0b0d10; --panel: #111418; --sunk: #171b21; --line: #222831; --line-2: #2f3743;
-  --ink: #e9ecf0; --dim: #98a1af; --faint: #6b7483; --accent: #7c9cff; --accent-soft: #1a2238; --on-accent: #0b0d10;
-  --ok: #58c886; --warn: #e8ae4d; --err: #ff8a80; --stage: #06080a; color-scheme: dark } }
+@media (prefers-color-scheme: light) { :root {
+  color-scheme: light;
+  --bg: #fbfbfa; --side: #f4f4f2; --panel: #ffffff; --raise: #f0f0ee; --line: #e3e3df; --line-2: #cfcfc9;
+  --ink: #17191c; --dim: #5c6370; --faint: #8d939e; --accent: #2a55d9; --accent-soft: rgba(42, 85, 217, .09); --on-accent: #ffffff;
+  --ok: #18794e; --warn: #9a5b00; --err: #b42318; --stage: #e9e9e5; --user: #f1f1ee } }
 * { box-sizing: border-box }
 html, body { height: 100% }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 400 14px/1.5 var(--sans); display: flex; flex-direction: column; -webkit-font-smoothing: antialiased }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 14px/1.5 var(--sans); display: flex; -webkit-font-smoothing: antialiased; overflow: hidden }
 button, input, select, textarea { font: inherit; color: inherit }
-button { cursor: pointer }
+button { cursor: pointer; background: none; border: 0; padding: 0 }
 [hidden] { display: none !important }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
-.mono { font-family: var(--mono) } .num { font-variant-numeric: tabular-nums }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px }
+::selection { background: var(--accent-soft) }
+* { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent }
 
-/* top bar */
-.top { height: 52px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--line) }
-.mark { font-weight: 600; font-size: 15px; letter-spacing: -.01em; margin-right: 14px; background: none; border: 0; padding: 0 } .mark span { color: var(--accent) }
-.nav { display: flex; gap: 2px }
-.nav button { height: 32px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--dim); font-weight: 500 }
-.nav button:hover { color: var(--ink) } .nav button[aria-current="true"] { background: var(--sunk); color: var(--ink) }
-.grow { flex: 1; min-width: 8px }
-.pname { height: 32px; width: min(240px, 26vw); border: 1px solid transparent; border-radius: 6px; background: none; padding: 0 8px; font-weight: 500; text-overflow: ellipsis }
-.pname:hover { border-color: var(--line) } .pname:focus { border-color: var(--line-2); background: var(--bg); outline: none }
-.btn { height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--panel); font-weight: 500; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; text-decoration: none }
-.btn:hover { border-color: var(--faint) } .btn:disabled { opacity: .5; cursor: default }
-.btn.primary { background: var(--accent); color: var(--on-accent); border-color: transparent } .btn.quiet { border-color: transparent; background: none; color: var(--dim) }
-.btn.quiet:hover { color: var(--ink); background: var(--sunk) } .btn.danger:hover { color: var(--err); border-color: var(--err) }
-.chip { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); font: 500 12px/24px var(--mono); color: var(--dim); text-decoration: none; display: inline-flex; align-items: center; gap: 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none } .chip.behind i { background: var(--warn) }
+/* sessions */
+.side { width: 248px; flex: none; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0 }
+.brand { height: 48px; display: flex; align-items: center; padding: 0 14px; font: 600 13px/1 var(--mono); letter-spacing: .02em; gap: 8px }
+.brand i { width: 8px; height: 8px; border-radius: 2px; background: var(--accent); font-style: normal }
+.new { margin: 4px 10px 10px; height: 34px; border: 1px solid var(--line-2); border-radius: 8px; display: flex; align-items: center; gap: 8px; padding: 0 10px; font-weight: 500; font-size: 13px }
+.new:hover { background: var(--raise) } .new kbd { margin-left: auto; font: 400 11px/1 var(--mono); color: var(--faint) }
+.cap { padding: 10px 14px 6px; font: 500 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint) }
+.sessions { flex: 1; overflow-y: auto; padding: 0 6px 8px; display: grid; gap: 1px; align-content: start }
+.sess { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border-radius: 6px; text-align: left; color: var(--dim); font-size: 13px }
+.sess:hover { background: var(--raise); color: var(--ink) } .sess[aria-current="true"] { background: var(--raise); color: var(--ink) }
+.sess i { width: 6px; height: 6px; border-radius: 50%; background: var(--line-2); justify-self: center } .sess.live i { background: var(--ok) } .sess.busy i { background: var(--accent); animation: pulse 1.1s infinite }
+.sess span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.sess .x { opacity: 0; width: 20px; height: 20px; border-radius: 4px; color: var(--faint); font: 400 14px/20px var(--mono); text-align: center }
+.sess:hover .x, .sess .x:focus-visible { opacity: 1 } .sess .x:hover { color: var(--err); background: var(--panel) } .sess .x.sure { opacity: 1; color: var(--err); width: auto; padding: 0 6px; font-size: 11px }
+.none { padding: 6px 10px; color: var(--faint); font-size: 12.5px }
+.foot { border-top: 1px solid var(--line); padding: 6px; display: grid; gap: 1px }
+.foot button { height: 32px; padding: 0 8px; border-radius: 6px; text-align: left; color: var(--dim); font-size: 13px } .foot button:hover, .foot button[aria-current="true"] { background: var(--raise); color: var(--ink) }
 
-.notice { flex: none; padding: 8px 14px; background: var(--sunk); border-bottom: 1px solid var(--line); color: var(--warn); font-size: 13px }
-main { flex: 1; min-height: 0; display: flex }
+/* main */
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0 }
+.top { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line) }
+.menu { display: none; width: 32px; height: 32px; border-radius: 6px; font: 400 16px/1 var(--mono); color: var(--dim) }
+.pname { height: 30px; min-width: 60px; width: min(280px, 30vw); border: 1px solid transparent; border-radius: 6px; background: none; padding: 0 8px; font-weight: 500; text-overflow: ellipsis }
+.pname:hover { border-color: var(--line) } .pname:focus { border-color: var(--line-2); background: var(--panel); outline: none }
+.crumb { font: 400 12px/1 var(--mono); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
+.grow { flex: 1; min-width: 4px }
+.btn { height: 30px; padding: 0 11px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--panel); font-weight: 500; font-size: 13px; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; color: var(--ink) }
+.btn:hover { border-color: var(--faint) } .btn:disabled { opacity: .45; cursor: default }
+.btn.primary { background: var(--ink); color: var(--bg); border-color: transparent } .btn.ghost { border-color: transparent; background: none; color: var(--dim) } .btn.ghost:hover { color: var(--ink); background: var(--raise) }
+.chip { height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); font: 500 11.5px/22px var(--mono); color: var(--dim); text-decoration: none; display: inline-flex; align-items: center; gap: 6px; max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none } .chip.behind i { background: var(--warn) }
+.notice { flex: none; padding: 7px 14px; border-bottom: 1px solid var(--line); color: var(--warn); font: 400 12px/1.5 var(--mono) }
+.body { flex: 1; min-height: 0; display: flex }
 .view { flex: 1; min-width: 0; min-height: 0; display: flex }
 
-/* start: nothing built yet */
-.start { margin: auto; width: min(720px, 100%); padding: 32px 20px 64px; display: grid; gap: 18px }
-.start h1 { margin: 0; font-size: clamp(24px, 4vw, 34px); font-weight: 600; letter-spacing: -.03em; line-height: 1.15; text-wrap: balance }
-.start p { margin: 0; color: var(--dim); max-width: 60ch }
-.composer { background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; display: grid }
-.composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft) }
-.composer textarea { border: 0; background: none; resize: none; padding: 14px 14px 6px; min-height: 76px; max-height: 40vh; outline: none; line-height: 1.5 }
-.composer .row { display: flex; align-items: center; gap: 8px; padding: 8px }
-select { height: 32px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); padding: 0 8px; max-width: 100%; font-weight: 500 }
-.ideas { display: flex; flex-wrap: wrap; gap: 6px }
-.ideas button { height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--dim); font-size: 13px }
-.ideas button:hover { color: var(--ink); border-color: var(--line-2) }
-.fine { font-size: 12.5px; color: var(--faint) }
+/* start */
+.start { margin: auto; width: min(700px, 100%); padding: 24px 20px 72px; display: grid; gap: 16px }
+.start .hello { font: 400 12.5px/1.6 var(--mono); color: var(--faint); white-space: pre-wrap }
+.start .hello b { color: var(--ink); font-weight: 500 } .start .hello em { color: var(--accent); font-style: normal }
+.start h1 { margin: 0; font-size: clamp(22px, 3.4vw, 30px); font-weight: 600; letter-spacing: -.025em; line-height: 1.2 }
+.ideas { display: grid; gap: 1px }
+.ideas button { text-align: left; padding: 7px 10px; border-radius: 6px; color: var(--dim); font: 400 12.5px/1.4 var(--mono) }
+.ideas button::before { content: "› "; color: var(--faint) } .ideas button:hover { background: var(--raise); color: var(--ink) }
+.fine { font: 400 12px/1.6 var(--mono); color: var(--faint); margin: 0 }
 
-/* work: conversation left, build right */
-.work { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr) }
-.chat { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--line) }
-.thread { flex: 1; overflow-y: auto; padding: 16px 14px; display: grid; gap: 18px; align-content: start }
+/* the prompt box, in both places */
+.prompt { background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px; display: grid }
+.prompt:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft) }
+.prompt .in { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; padding: 11px 12px 4px; gap: 8px }
+.prompt .in::before { content: "›"; font: 500 14px/1.5 var(--mono); color: var(--accent) }
+.prompt textarea { border: 0; background: none; resize: none; padding: 0; min-height: 44px; max-height: 38vh; outline: none; font: 400 13.5px/1.55 var(--mono) }
+.prompt .row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 8px 10px; min-width: 0 }
+.prompt select { min-width: 0; flex: 0 1 auto }
+select { height: 28px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); padding: 0 6px; max-width: 100%; font: 500 12px/1 var(--mono) }
+.status { font: 400 11.5px/1 var(--mono); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 } .status b { color: var(--accent); font-weight: 500 }
+
+/* work */
+.work { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(340px, 46%) minmax(0, 1fr) }
+.chat { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line) }
+.thread { flex: 1; overflow-y: auto; padding: 18px 16px 8px; display: grid; gap: 22px; align-content: start; font: 400 13px/1.6 var(--mono) }
 .turn { display: grid; gap: 10px }
-.you { justify-self: end; max-width: 92%; background: var(--sunk); border-radius: 12px 12px 4px 12px; padding: 9px 12px; white-space: pre-wrap; overflow-wrap: anywhere }
-.log { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px }
+.you { background: var(--user); border-radius: 8px; padding: 9px 12px 9px 28px; position: relative; white-space: pre-wrap; overflow-wrap: anywhere }
+.you::before { content: "›"; position: absolute; left: 12px; color: var(--faint) }
+.log { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px }
 .log li { position: relative; padding-left: 20px; color: var(--dim); overflow-wrap: anywhere }
-.log li::before { content: ""; position: absolute; left: 4px; top: .55em; width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--faint) }
-.log li.done { color: var(--ink) } .log li.done::before { background: var(--ok); border-color: var(--ok) }
-.log li.now { color: var(--ink) } .log li.now::before { background: var(--accent); border-color: var(--accent); animation: pulse 1.1s infinite }
-.log li.warn { color: var(--warn) } .log li.warn::before { background: var(--warn); border-color: var(--warn) }
-.log li.err { color: var(--err) } .log li.err::before { background: var(--err); border-color: var(--err) }
-.log li.sub { padding-left: 34px; font-size: 13px } .log li.sub::before { display: none }
-.log li.mind { padding-left: 34px; font-size: 12.5px; line-height: 1.5; color: var(--faint); font-style: italic } .log li.mind::before { display: none }
-.log li.fn { padding-left: 34px; font: 400 12px/1.5 var(--mono); color: var(--faint) } .log li.fn::before { display: none }
-@keyframes pulse { 50% { opacity: .3 } }
-.result { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: var(--r); padding: 8px 10px; font-size: 13px }
-.result b { font-weight: 500 } .result span { color: var(--dim) } .result .btn { height: 26px; padding: 0 9px; font-size: 12.5px; margin-left: auto }
-.result.viewing { border-color: var(--accent); background: var(--accent-soft) }
-.kit { border: 1px solid var(--line); border-radius: var(--r); font-size: 13px }
-.kit summary { padding: 9px 10px; cursor: pointer; font-weight: 500; color: var(--warn) }
-.kit div { padding: 0 10px 10px; display: grid; gap: 8px } .kit ul { margin: 0; padding-left: 18px; display: grid; gap: 4px } .kit p { margin: 0; color: var(--dim) }
-.kit pre { margin: 0; padding: 9px; border-radius: 6px; background: var(--sunk); font: 400 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all }
-.chat .composer { margin: 0 12px 12px; border-radius: 10px } .chat .composer textarea { min-height: 54px; padding: 11px 12px 4px }
-.readonly { margin: 0 12px 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; display: grid; gap: 8px; color: var(--dim); font-size: 13px }
+.log li::before { content: "●"; position: absolute; left: 2px; top: 0; font-size: 10px; line-height: 2.1; color: var(--faint) }
+.log li.done { color: var(--ink) } .log li.done::before { color: var(--ok) }
+.log li.now { color: var(--ink) } .log li.now::before { color: var(--accent); animation: pulse 1.1s infinite }
+.log li.warn { color: var(--warn) } .log li.warn::before { color: var(--warn) }
+.log li.err { color: var(--err) } .log li.err::before { color: var(--err) }
+.log li.sub, .log li.fn, .log li.mind { padding-left: 38px; color: var(--dim); font-size: 12.5px }
+.log li.sub::before, .log li.fn::before, .log li.mind::before { content: "⎿"; left: 20px; font-size: 12px; line-height: 1.7; color: var(--faint); animation: none }
+.log li.sub + li.sub::before, .log li.fn + li.fn::before { content: "" }
+.log li.fn { color: var(--faint) } .log li.mind { color: var(--faint); font-style: italic }
+.log li b { font-weight: 500; color: var(--ink) } .log li .arg { color: var(--dim) } .log li .n { color: var(--ok) }
+@keyframes pulse { 50% { opacity: .25 } }
+.result { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px }
+.result::before { content: "✓"; color: var(--ok) } .result b { font-weight: 500 } .result span { color: var(--faint) }
+.result .btn { height: 24px; padding: 0 8px; font: 500 11.5px/1 var(--mono); margin-left: auto }
+.result.viewing { border-color: var(--line-2); background: var(--raise) }
+.kit { border: 1px solid var(--line); border-radius: 8px }
+.kit summary { padding: 8px 10px; cursor: pointer; color: var(--warn) }
+.kit div { padding: 0 10px 10px; display: grid; gap: 8px; color: var(--dim) } .kit ul { margin: 0; padding-left: 16px; display: grid; gap: 3px } .kit p { margin: 0 } .kit b { color: var(--ink); font-weight: 500 }
+.kit pre { margin: 0; padding: 9px; border-radius: 6px; background: var(--raise); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; color: var(--ink) }
+.dock { padding: 8px 12px 10px; display: grid; gap: 7px }
+.readonly { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--dim); font: 400 12.5px/1.5 var(--mono) }
+.readonly .btn { margin-left: auto }
 
-.stage { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
-.sbar { height: 44px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--panel) }
-.seg { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--sunk) }
-.seg button { height: 26px; padding: 0 10px; border: 0; border-radius: 5px; background: none; color: var(--dim); font-weight: 500; font-size: 13px }
-.seg button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 0 0 1px var(--line) }
-.note { font-size: 12.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+/* the build */
+.stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel) }
+.tabs { height: 40px; flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line) }
+.tabs button { padding: 0 10px; font: 500 12px/1 var(--mono); color: var(--faint); border-bottom: 2px solid transparent; margin-bottom: -1px }
+.tabs button:hover { color: var(--ink) } .tabs button[aria-pressed="true"] { color: var(--ink); border-color: var(--accent) }
+.tabs .sep { width: 1px; background: var(--line); margin: 10px 6px }
+.tabs .meta { align-self: center; font: 400 11.5px/1 var(--mono); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; padding: 0 6px }
 .canvas { flex: 1; min-height: 0; background: var(--stage); display: grid; place-items: stretch; position: relative }
 .canvas.phone { place-items: center; padding: 16px }
 iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block }
-.canvas.phone iframe { width: 390px; max-width: 100%; height: min(760px, 100%); border-radius: 18px; box-shadow: 0 0 0 1px var(--line-2), 0 18px 50px -20px rgba(0, 0, 0, .5) }
-.codeview { position: absolute; inset: 0; margin: 0; padding: 14px 16px; overflow: auto; background: var(--panel); font: 400 12.5px/1.6 var(--mono); white-space: pre; tab-size: 2 }
-.empty { margin: auto; color: var(--faint); text-align: center; padding: 24px }
-.switch { display: none }
+.canvas.phone iframe { width: 390px; max-width: 100%; height: min(780px, 100%); border-radius: 16px; box-shadow: 0 0 0 1px var(--line-2), 0 20px 60px -24px #000 }
+.code { position: absolute; inset: 0; overflow: auto; background: var(--panel); font: 400 12.5px/1.65 var(--mono); padding: 10px 0 40px; counter-reset: ln; tab-size: 2 }
+.code div { display: grid; grid-template-columns: 52px minmax(0, 1fr); white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 14px }
+.code div::before { counter-increment: ln; content: counter(ln); text-align: right; padding-right: 14px; color: var(--faint); user-select: none }
+.code div:last-child.cursor::after { content: "▍"; color: var(--accent); animation: pulse 1s infinite }
+.blank { margin: auto; text-align: center; color: var(--faint); font: 400 12.5px/1.7 var(--mono); padding: 24px }
 
-/* lists */
-.page { flex: 1; overflow-y: auto; padding: 28px 20px 60px }
-.page > div { width: min(980px, 100%); margin: 0 auto; display: grid; gap: 18px }
-.page h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.02em } .page .lead { margin: 4px 0 0; color: var(--dim) }
-.rows { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden }
-.rowi { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 12px 14px; border-top: 1px solid var(--line) }
-.rowi:first-child { border-top: 0 }
-.rowi h2 { margin: 0; font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.rowi p { margin: 0; color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.rowi .meta { grid-column: 1; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; color: var(--faint) }
-.rowi .acts { grid-row: 1 / span 3; grid-column: 2; display: flex; gap: 6px; align-items: center }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px }
+/* explore */
+.page { flex: 1; overflow-y: auto; padding: 26px 22px 60px }
+.page > div { width: min(940px, 100%); margin: 0 auto; display: grid; gap: 18px }
+.page h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.02em } .page .lead { margin: 4px 0 0; color: var(--dim) }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px }
 .card { text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 14px; display: grid; gap: 8px; align-content: start }
-.card:hover { border-color: var(--line-2) } .card h2 { margin: 0; font-size: 15px; font-weight: 600 } .card p { margin: 0; color: var(--dim); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden }
-.card .meta { font-size: 12.5px; color: var(--faint); display: flex; flex-wrap: wrap; gap: 4px 10px }
-.toast { position: fixed; left: 50%; bottom: 20px; transform: translate(-50%, 10px); background: var(--ink); color: var(--bg); padding: 9px 14px; border-radius: 8px; font-weight: 500; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; max-width: calc(100% - 32px); z-index: 50 }
+.card:hover { border-color: var(--line-2) } .card h2 { margin: 0; font-size: 14px; font-weight: 600 }
+.card p { margin: 0; color: var(--dim); font: 400 12.5px/1.5 var(--mono); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden }
+.card .meta { font: 400 11.5px/1.4 var(--mono); color: var(--faint); display: flex; flex-wrap: wrap; gap: 4px 10px }
+.toast { position: fixed; left: 50%; bottom: 18px; transform: translate(-50%, 10px); background: var(--ink); color: var(--bg); padding: 8px 13px; border-radius: 8px; font: 500 12.5px/1.4 var(--mono); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; max-width: calc(100% - 32px); z-index: 60 }
 .toast.on { opacity: 1; transform: translate(-50%, 0) }
+.scrim { display: none }
 
-@media (max-width: 860px) {
-  .top { padding: 0 10px; gap: 4px } .mark { margin-right: 6px } .pname { display: none } .top .chip { display: none } #signout { display: none }
+@media (max-width: 900px) {
+  .side { position: fixed; z-index: 40; inset: 0 auto 0 0; transform: translateX(-100%); transition: transform .2s; box-shadow: 0 0 0 1px var(--line) } body.nav .side { transform: none }
+  body.nav .scrim { display: block; position: fixed; inset: 0; z-index: 39; background: rgba(0, 0, 0, .5) }
+  #c1 .status { display: none } .start { padding-left: 14px; padding-right: 14px }
+  .menu { display: block } .pname { width: auto; flex: 1; min-width: 0 } .crumb, .top .chip, #publish { display: none }
   .work { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) }
-  .switch { display: flex; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line) } .switch .seg { flex: 1 } .switch .seg button { flex: 1 }
-  .work[data-pane="chat"] .stage, .work[data-pane="preview"] .chat { display: none }
-  .chat { border-right: 0 } .rowi { grid-template-columns: minmax(0, 1fr) } .rowi .acts { grid-row: auto; grid-column: 1 }
+  .switch { display: flex !important } .work[data-pane="chat"] .stage, .work[data-pane="preview"] .chat { display: none } .chat { border-right: 0 }
 }
+.switch { display: none; height: 40px; border-bottom: 1px solid var(--line); padding: 0 8px; gap: 2px }
+.switch button { flex: 1; font: 500 12px/1 var(--mono); color: var(--faint); border-bottom: 2px solid transparent; margin-bottom: -1px } .switch button[aria-pressed="true"] { color: var(--ink); border-color: var(--accent) }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }
 </style>
 </head>
 <body>
-<header class="top">
-  <button class="mark" id="home" type="button" aria-label="Fork and Tell, new build">Fork<span>&amp;</span>Tell</button>
-  <nav class="nav" aria-label="Sections">
-    <button type="button" data-view="build">Build</button>
-    <button type="button" data-view="projects">Projects</button>
-    <button type="button" data-view="explore">Explore</button>
-  </nav>
-  <div class="grow"></div>
-  <input class="pname" id="pname" aria-label="Project name" maxlength="60" hidden>
-  <a class="chip" id="live" target="_blank" rel="noopener" hidden><i></i><span></span></a>
-  <button class="btn" id="publish" type="button" hidden>Publish</button>
-  <button class="btn primary" id="deploy" type="button" hidden>Deploy</button>
-  <button class="btn quiet" id="signout" type="button">Sign out</button>
-</header>
+<aside class="side" id="side">
+  <div class="brand"><i></i>fork&amp;tell</div>
+  <button class="new" id="new" type="button"><span>+</span>New build</button>
+  <div class="cap">Sessions</div>
+  <div class="sessions" id="sessions"></div>
+  <div class="foot">
+    <button type="button" id="to-explore">Explore</button>
+    <button type="button" id="signout">Sign out</button>
+  </div>
+</aside>
+<div class="scrim" id="scrim"></div>
 
-<div class="notice" id="notice" hidden>Projects are not being kept yet: this server has no database connected, so they disappear when it restarts. Connect a Postgres database to keep them.</div>
-<main>
-  <section class="view" id="v-build">
-    <div class="start" id="start">
-      <h1>What do you want to build?</h1>
-      <p>Describe it in your own words. A model writes it as a small web app, you watch it happen, and it runs here when it is done. Then change it, deploy it, or publish how you made it.</p>
-      <form class="composer" id="c1">
-        <textarea id="idea" aria-label="What do you want to build?" placeholder="A habit tracker for three daily habits, with streaks"></textarea>
-        <div class="row"><select id="model1" aria-label="Model"></select><div class="grow"></div><button class="btn primary" id="go1">Build</button></div>
-      </form>
-      <div class="ideas" id="ideas"></div>
-      <p class="fine">Works well: tools and calculators, trackers, quizzes and flashcards, timers, small games, visualisers, a page for someone. Not yet: accounts, saved data across devices, live data from the internet.</p>
-    </div>
+<div class="main">
+  <header class="top">
+    <button class="menu" id="menu" type="button" aria-label="Sessions">≡</button>
+    <input class="pname" id="pname" aria-label="Project name" maxlength="60" hidden>
+    <span class="crumb" id="crumb"></span>
+    <div class="grow"></div>
+    <a class="chip" id="live" target="_blank" rel="noopener" hidden><i></i><span></span></a>
+    <button class="btn ghost" id="publish" type="button" hidden>Publish</button>
+    <button class="btn primary" id="deploy" type="button" hidden>Deploy</button>
+  </header>
+  <div class="notice" id="notice" hidden>Projects are not being kept yet: no database is connected, so they disappear when the server restarts.</div>
 
-    <div class="work" id="work" data-pane="chat" hidden>
-      <div class="switch"><div class="seg"><button type="button" data-pane="chat" aria-pressed="true">Conversation</button><button type="button" data-pane="preview" aria-pressed="false">Preview</button></div></div>
-      <aside class="chat">
-        <div class="thread" id="thread" aria-live="polite"></div>
-        <form class="composer" id="c2">
-          <textarea id="change" aria-label="Ask for a change" placeholder="Ask for a change"></textarea>
-          <div class="row"><select id="model2" aria-label="Model"></select><div class="grow"></div><button class="btn quiet" id="stop" type="button" hidden>Stop</button><button class="btn primary" id="go2">Send</button></div>
+  <div class="body">
+    <section class="view" id="v-build">
+      <div class="start" id="start">
+        <div class="hello" id="hello"></div>
+        <h1>What do you want to build?</h1>
+        <form class="prompt" id="c1">
+          <div class="in"><textarea id="idea" aria-label="What do you want to build?" placeholder="A habit tracker for three daily habits, with streaks"></textarea></div>
+          <div class="row"><select id="model1" aria-label="Model"></select><span class="status">⏎ build · shift+⏎ new line</span><div class="grow"></div><button class="btn primary" id="go1">Build</button></div>
         </form>
-        <div class="readonly" id="readonly" hidden><span>You are looking at how this was made. Fork it to build on it yourself.</span><button class="btn primary" id="fork" type="button">Fork this build</button></div>
-      </aside>
-      <div class="stage">
-        <div class="sbar">
-          <div class="seg" role="group" aria-label="Show"><button type="button" data-tab="preview" aria-pressed="true">Preview</button><button type="button" data-tab="code" aria-pressed="false">Code</button></div>
-          <div class="seg" role="group" aria-label="Size"><button type="button" data-size="desktop" aria-pressed="true">Desktop</button><button type="button" data-size="phone" aria-pressed="false">Phone</button></div>
-          <span class="note" id="vnote"></span>
-          <div class="grow"></div>
-          <button class="btn quiet" id="copy" type="button">Copy code</button>
-          <button class="btn quiet" id="reload" type="button">Reload</button>
+        <div class="ideas" id="ideas"></div>
+        <p class="fine">Builds are single-page web apps with a real toolkit: a design framework, icons, fonts, charts, maps, animation and photos. Not yet: accounts, payments, saved data, live data from other services.</p>
+      </div>
+
+      <div class="work" id="work" data-pane="chat" hidden>
+        <div class="switch"><button type="button" data-pane="chat" aria-pressed="true">Transcript</button><button type="button" data-pane="preview" aria-pressed="false">Build</button></div>
+        <div class="chat">
+          <div class="thread" id="thread" aria-live="polite"></div>
+          <div class="dock">
+            <form class="prompt" id="c2">
+              <div class="in"><textarea id="change" aria-label="Ask for a change" placeholder="Ask for a change"></textarea></div>
+              <div class="row"><select id="model2" aria-label="Model"></select><span class="status" id="status"></span><div class="grow"></div><button class="btn ghost" id="stop" type="button" hidden>Stop</button><button class="btn primary" id="go2">Send</button></div>
+            </form>
+            <div class="readonly" id="readonly" hidden><span>Read-only: this is how it was made. Fork it to build on it.</span><button class="btn primary" id="fork" type="button">Fork</button></div>
+          </div>
         </div>
-        <div class="canvas" id="canvas">
-          <iframe id="frame" title="The build" sandbox="allow-scripts"></iframe>
-          <pre class="codeview" id="code" hidden></pre>
+        <div class="stage">
+          <div class="tabs">
+            <button type="button" data-tab="preview" aria-pressed="true">Preview</button>
+            <button type="button" data-tab="code" aria-pressed="false">index.html</button>
+            <span class="sep"></span>
+            <button type="button" data-size="desktop" aria-pressed="true">Desktop</button>
+            <button type="button" data-size="phone" aria-pressed="false">Phone</button>
+            <span class="meta" id="vnote"></span>
+            <div class="grow"></div>
+            <button type="button" id="copy">Copy</button>
+            <button type="button" id="reload">Reload</button>
+          </div>
+          <div class="canvas" id="canvas">
+            <iframe id="frame" title="The build" sandbox="allow-scripts"></iframe>
+            <div class="code" id="code" hidden></div>
+          </div>
         </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="view page" id="v-projects" hidden><div>
-    <div><h1>Projects</h1><p class="lead">Everything you have built. Each one keeps every version and the prompt that made it.</p></div>
-    <div class="rows" id="plist"></div>
-  </div></section>
-
-  <section class="view page" id="v-explore" hidden><div>
-    <div><h1>Explore</h1><p class="lead">Published builds. Open one to see how it was made, prompt by prompt, and fork it from any step.</p></div>
-    <div class="cards" id="elist"></div>
-  </div></section>
-</main>
+    <section class="view page" id="v-explore" hidden><div>
+      <div><h1>Explore</h1><p class="lead">Published builds. Open one to read its transcript, prompt by prompt, and fork it from any step.</p></div>
+      <div class="cards" id="elist"></div>
+    </div></section>
+  </div>
+</div>
 <div class="toast" id="toast" role="status"></div>
 
 <script>
@@ -206,7 +246,8 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
   function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2800); }
   const copyText = (text, ok) => (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => toast(ok), () => toast('Copying is blocked in this browser.'));
-  const ago = (t) => { const s = Math.max(1, Math.floor(Date.now() / 1000 - t)); return s < 90 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+  const ago = (t) => { const s = Math.max(1, Math.floor(Date.now() / 1000 - t)); return s < 90 ? 'just now' : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; };
+  const clock = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
   // ---------------------------------------------------------------- talking to the server
   async function api(path, method, body) {
@@ -222,13 +263,16 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
     catch (e) { throw { code: o.signal && o.signal.aborted ? 'cancelled' : 'upstream_error' }; }
     if (res.status === 401) { location.reload(); throw { code: 'session_expired' }; }
     if (!res.ok) throw { code: res.status === 503 ? 'unavailable' : 'upstream_error' };
-    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', text = '', think = '', truncated = false, note = '';
-    try { for (;;) { const { done, value } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); const lines = buf.split('\n'); buf = lines.pop();
+    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', text = '', think = '', truncated = false, done = false;
+    try { for (;;) { const r = await reader.read(); if (r.done) break; buf += dec.decode(r.value, { stream: true }); const lines = buf.split('\n'); buf = lines.pop();
       for (const line of lines) { if (!line.trim()) continue; let m; try { m = JSON.parse(line); } catch (e) { continue; }
-        if (m.t) { text += m.t; if (o.onText) o.onText(text); } else if (m.r) { think += m.r; if (o.onThink) o.onThink(think); } else if (m.note) { note = String(m.note); if (o.onNote) o.onNote(note); } else if (m.error) throw { code: String(m.error), text }; else if (m.done) truncated = !!m.truncated; } } }
+        if (m.t) { text += m.t; if (o.onText) o.onText(text); } else if (m.r) { think += m.r; if (o.onThink) o.onThink(think); } else if (m.note) { if (o.onNote) o.onNote(String(m.note)); }
+        else if (m.error) throw { code: String(m.error), text }; else if (m.done) { done = true; truncated = !!m.truncated; } } } }
     catch (e) { if (e && e.code) throw e; throw { code: o.signal && o.signal.aborted ? 'cancelled' : 'upstream_error', text }; }
+    // The stream ended without its closing line: the server's time for one request ran out. What arrived is kept.
+    if (!done && text) return { text, truncated: true, dropped: true };
     if (!text.trim()) throw { code: 'empty' };
-    return { text, truncated, note };
+    return { text, truncated };
   }
   const SORRY = { unavailable: 'That model is unavailable right now. Pick another one.', limit: 'The hourly build limit is reached. Try again later.', busy: 'Too many builds are running at once. Try again in a moment.',
     empty: 'The model thought for too long and wrote nothing. Ask for something smaller, or split it into steps.', incomplete: 'The answer was cut short and could not be completed. Ask for something smaller.', upstream_error: 'The model stopped answering. Try again.' };
@@ -237,21 +281,35 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
   const RULES = `You are the builder inside a tool where people make small web apps by describing them.
 
 Reply with ONE complete HTML document and nothing else: no explanation, no Markdown fence.
-- Everything inline: CSS in <style>, JavaScript in <script>. No external files, fonts, images or network requests, with one exception: for real 3D you may load three.js with exactly <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"><\/script> and use the global THREE (no add-ons or loaders exist). No localStorage, alert, confirm or prompt.
+- One file: your own CSS in <style>, your own JavaScript in <script>. No localStorage, alert, confirm or prompt, and no fetch or other network calls: there is no server.
+- You have a toolkit. Use it whenever it makes the result better; a designed interface built on it beats hand-rolled CSS. Load only what you use, with exactly these addresses, in <head>:
+  Tailwind CSS (utility classes; configure colours and fonts with tailwind.config = {...} in a script right after it): <script src="https://cdn.tailwindcss.com/3.4.17"><\/script>
+  Fonts: any Google Font, for example <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+  Icons (Lucide: put <i data-lucide="search"></i> in the markup, then call lucide.createIcons() after every render): <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"><\/script>
+  Charts (Chart.js, global Chart): <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"><\/script>
+  Maps (Leaflet, global L, with tiles from https://tile.openstreetmap.org/{z}/{x}/{y}.png and the attribution "© OpenStreetMap contributors"): <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"> and <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"><\/script>
+  Animation (GSAP, global gsap): <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"><\/script>
+  Drag and drop (SortableJS, global Sortable): <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js"><\/script>
+  3D (three.js, global THREE, no add-ons or loaders): <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"><\/script>
+  Photographs: https://picsum.photos/seed/WORD/WIDTH/HEIGHT gives a real photo that stays the same for the same WORD (for example https://picsum.photos/seed/lisbon-hotel-3/800/520). They are good-looking but not of a chosen subject, so use them for atmosphere, never claim what they show, give every one a background colour and object-fit: cover, and use inline SVG where the subject matters.
+  Nothing else may be loaded.
 - <title> is a one to three word name for the build.
-- It is shown in a window that can be as small as 360 by 560 or as large as 1500 by 900. Fill it: no page scrolling unless the content is a list. Lay out with flex, grid and clamp(); size any canvas to the window, sharp on high-density screens, and handle resize.
+- Format the source normally: one CSS rule per line, one statement per line, indented. Never minify.
+- It is shown in a window that can be as small as 360 by 560 or as large as 1500 by 900. Fill it: no page scrolling unless the content is a list or a long page. Lay out with flex, grid and clamp(); size any canvas to the window, sharp on high-density screens, and handle resize.
 - It works with touch and with mouse and keyboard. On touch screens show on-screen controls where keys would be needed.
 - It must work the moment it loads, with real example content, never an empty shell. Sound only after a tap.
 
 Quality bar: this should look and feel like a finished product made by a careful designer, not a demo.
-- Design: restrained and professional by default. A clear type scale, consistent spacing, one accent colour used with intent, proper hover, focus and pressed states, short smooth transitions. No default browser buttons or inputs, no emoji as decoration, no rainbow gradients unless asked. Follow any look the person asks for instead.
-- Every action gives feedback. Empty and silly input is handled.
+- For anything that is a product, a marketplace, a dashboard, a landing page or a content site: build it on Tailwind with a Google Font and Lucide icons, and use photographs wherever a real product would (hero, listings, cards, avatars). Reserve hand-written CSS for games, canvases and small utilities.
+- Design like a product team would: pick a typeface pairing, a neutral scale and one accent before writing markup; real icons instead of emoji or text arrows; photographs where a real product would have them; a clear type scale, consistent spacing, proper hover, focus and pressed states, short smooth transitions. No default browser buttons or inputs, no emoji as decoration, no rainbow gradients unless asked. Follow any look the person asks for instead.
+- When the request names a known product as the reference, match its layout conventions and density, not its logo or name.
+- Every action gives feedback. Empty and silly input is handled. Data that would come from a server is realistic sample data held in the page, and searching and filtering really work on it.
 - A tool needs correct maths, sensible defaults, results that update as you type, and clear labels.
-- A game needs a start screen, a fixed-timestep loop, tight controls, drawn characters and scenery (shapes, gradients, shadows, a little animation), score, a way to lose, instant restart, and levels you have checked are completable.
-- You cannot ship photographs, models or textures, so "realistic" means a convincing stylised version built from geometry, colour, light and motion. Say nothing about this; make the best version that fits.
-- Write compact code, at most about 450 lines, and always finish the document: a complete smaller build beats a cut-off big one. No placeholders, no "coming soon".`;
-  const IDEAS = ['A habit tracker for three daily habits, with streaks', 'A mortgage calculator with a payoff chart', 'Flashcards to learn 20 Italian words', 'A pomodoro timer with a task list', 'A kanban board with three columns I can drag between', 'A night flight over a 3D city of blocks'];
-  // A build reports "ready" and any error to this page from inside its locked frame.
+- A game needs a start screen, a fixed-timestep loop, tight controls, drawn characters and scenery, score, a way to lose, instant restart, and levels you have checked are completable.
+- You cannot ship 3D models, textures or video. Say nothing about limits; make the best version that fits.
+- At most about 500 lines, and always finish the document: a complete smaller build beats a cut-off big one. No placeholders, no "coming soon".`;
+  const IDEAS = ['A habit tracker for three daily habits, with streaks', 'A mortgage calculator with a payoff chart', 'A kanban board with three columns I can drag between', 'A travel search page for flights and hotels, with filters', 'Flashcards to learn 20 Italian words', 'A night flight over a 3D city of blocks'];
+  // A build reports any error to this page from inside its locked frame.
   const HOOK = '<script>onerror=function(m,s,l){parent.postMessage({ft:"error",m:String(m),l:l},"*")};addEventListener("unhandledrejection",function(e){parent.postMessage({ft:"error",m:String(e.reason)},"*")})<\/script>';
   const wrap = (code) => { const at = code.search(/<head[^>]*>/i); if (at < 0) return code.replace(/<html[^>]*>|^/i, (m) => m + HOOK); const end = code.indexOf('>', at) + 1; return code.slice(0, end) + HOOK + code.slice(end); };
   function extract(out) { const text = out.replace(/```(?:html)?/gi, '').trimEnd(), from = text.search(/<!doctype html|<html/i), to = text.toLowerCase().lastIndexOf('</html>');
@@ -260,35 +318,44 @@ Quality bar: this should look and feel like a finished product made by a careful
   const lines = (code) => code.split('\n').length;
 
   // ---------------------------------------------------------------- state
-  const S = { view: 'build', models: [], model: '', canDeploy: false, project: null, readonly: false, viewing: -1, busy: false, ctl: null, onError: null, tab: 'preview' };
+  const S = { view: 'build', models: [], model: '', canDeploy: false, sessions: [], project: null, readonly: false, viewing: -1, busy: false, ctl: null, onError: null, tab: 'preview' };
   const label = (key) => (S.models.find((m) => m.key === key) || {}).label || key || 'a model';
   const latest = () => S.project && S.project.versions[S.project.versions.length - 1];
   const shown = () => S.project && S.project.versions[S.viewing < 0 ? S.project.versions.length - 1 : S.viewing];
 
-  // ---------------------------------------------------------------- the preview
-  const frame = $('frame');
-  function show(code) { frame.srcdoc = code ? wrap(code) : ''; $('code').textContent = code || ''; }
+  // ---------------------------------------------------------------- the build pane
+  const frame = $('frame'), codeEl = $('code');
+  // The file, one row per line. While it is being written only the last row and the new ones are touched.
+  function paintCode(text, writing) {
+    const rows = text.split('\n'), have = codeEl.children.length;
+    if (have > rows.length) { codeEl.textContent = ''; return paintCode(text, writing); }
+    if (have) codeEl.lastChild.textContent = rows[have - 1] || ' ';
+    for (let i = have; i < rows.length; i++) codeEl.appendChild(el('div', '', rows[i] || ' '));
+    if (codeEl.lastChild) codeEl.lastChild.className = writing ? 'cursor' : '';
+    if (writing) codeEl.scrollTop = codeEl.scrollHeight;
+  }
+  function show(code) { frame.srcdoc = code ? wrap(code) : ''; codeEl.textContent = ''; paintCode(code || '', false); codeEl.scrollTop = 0; }
   addEventListener('message', (e) => { if (e.source !== frame.contentWindow || !e.data || e.data.ft !== 'error') return; if (S.onError) S.onError(String(e.data.m || 'unknown error')); });
   function paintStage() {
     const v = shown(), n = S.project ? S.project.versions.length : 0;
-    $('vnote').textContent = !v ? '' : S.viewing >= 0 && S.viewing < n - 1 ? `Version ${S.viewing + 1} of ${n}` : `Version ${n} · ${lines(v.code)} lines · ${label(v.model)}`;
-    $('code').hidden = S.tab !== 'code'; frame.hidden = S.tab === 'code';
+    $('vnote').textContent = !v ? '' : `v${S.viewing >= 0 ? S.viewing + 1 : n} of ${n} · ${lines(v.code)} lines`;
+    codeEl.hidden = S.tab !== 'code'; frame.hidden = S.tab === 'code';
     document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tab === S.tab));
   }
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { S.tab = b.dataset.tab; paintStage(); }; });
   document.querySelectorAll('[data-size]').forEach((b) => { b.onclick = () => { $('canvas').classList.toggle('phone', b.dataset.size === 'phone'); document.querySelectorAll('[data-size]').forEach((x) => x.setAttribute('aria-pressed', x === b)); }; });
-  document.querySelectorAll('[data-pane]').forEach((b) => { if (b.tagName === 'BUTTON') b.onclick = () => pane(b.dataset.pane); });
-  function pane(p) { $('work').dataset.pane = p; document.querySelectorAll('button[data-pane]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.pane === p)); }
-  $('reload').onclick = () => { const v = shown(); if (v) show(v.code); };
-  $('copy').onclick = () => { const v = shown(); if (v) copyText(v.code, 'Code copied.'); };
+  function pane(p) { $('work').dataset.pane = p; document.querySelectorAll('.switch button').forEach((x) => x.setAttribute('aria-pressed', x.dataset.pane === p)); }
+  document.querySelectorAll('.switch button').forEach((b) => { b.onclick = () => pane(b.dataset.pane); });
+  $('reload').onclick = () => { const v = shown(); if (v) frame.srcdoc = wrap(v.code); };
+  $('copy').onclick = () => { const v = shown(); if (v) copyText(v.code, 'Copied index.html'); };
 
-  // ---------------------------------------------------------------- the thread
+  // ---------------------------------------------------------------- the transcript
   function resultRow(i) {
     const p = S.project, v = p.versions[i], row = el('div', 'result'), last = i === p.versions.length - 1, viewing = S.viewing === i || (S.viewing < 0 && last);
     if (viewing) row.classList.add('viewing');
-    row.append(el('b', '', `Version ${i + 1}`), el('span', '', `${lines(v.code)} lines · ${label(v.model)}`));
-    if (!viewing) { const b = el('button', 'btn', 'View'); b.type = 'button'; b.onclick = () => { S.viewing = last ? -1 : i; show(v.code); paintThread(); paintStage(); pane('preview'); }; row.appendChild(b); }
-    else if (!last) { const b = el('button', 'btn', 'Fork from here'); b.type = 'button'; b.onclick = () => forkAt(i); row.appendChild(b); }
+    row.append(el('b', '', `v${i + 1}`), el('span', '', `${lines(v.code)} lines · ${label(v.model)}`));
+    if (!viewing) { const b = el('button', 'btn', 'view'); b.type = 'button'; b.onclick = () => { S.viewing = last ? -1 : i; show(v.code); paintThread(); paintStage(); pane('preview'); }; row.appendChild(b); }
+    else if (!last) { const b = el('button', 'btn', 'fork from here'); b.type = 'button'; b.onclick = () => forkAt(i); row.appendChild(b); }
     return row;
   }
   function paintThread(liveTurn) {
@@ -298,50 +365,68 @@ Quality bar: this should look and feel like a finished product made by a careful
     t.scrollTop = t.scrollHeight;
   }
   function paintTop() {
-    const p = S.project, has = !!(p && p.versions.length), mine = has && !S.readonly;
+    const p = S.project, inBuild = S.view === 'build', has = inBuild && !!(p && p.versions.length), mine = has && !S.readonly;
     $('pname').hidden = !has; if (has && document.activeElement !== $('pname')) $('pname').value = p.name || 'Untitled'; $('pname').readOnly = S.readonly;
+    $('crumb').textContent = !inBuild ? 'explore' : has ? `${p.versions.length} version${p.versions.length === 1 ? '' : 's'}${p.published ? ' · published' : ''}${S.readonly ? ' · read-only' : ''}` : 'new build';
     $('deploy').hidden = !mine; $('publish').hidden = !mine || !p.id;
     const live = has && p.live && p.live.url; $('live').hidden = !live;
     if (live) { const behind = p.live.version < p.versions.length; $('live').href = p.live.url; $('live').className = behind ? 'chip behind' : 'chip'; $('live').querySelector('span').textContent = p.live.url.replace(/^https:\/\//, ''); $('live').title = behind ? 'The live site is an older version. Deploy to update it.' : 'Live';
       $('deploy').textContent = behind ? 'Deploy update' : 'Deployed'; $('deploy').disabled = !behind || S.busy; }
     else { $('deploy').textContent = 'Deploy'; $('deploy').disabled = S.busy || !S.canDeploy; $('deploy').title = S.canDeploy ? '' : 'Deploying is not set up on this server yet.'; }
-    if (mine && p.id) $('publish').textContent = p.published ? 'Published' : 'Publish';
+    if (mine && p.id) $('publish').textContent = p.published ? 'Unpublish' : 'Publish';
     $('c2').hidden = S.readonly; $('readonly').hidden = !S.readonly;
     $('go2').disabled = S.busy; $('go1').disabled = S.busy; $('stop').hidden = !S.busy;
+    if (!S.busy) $('status').textContent = '⏎ send · shift+⏎ new line';
   }
-  function paintBuild() { const has = !!(S.project && (S.project.versions.length || S.busy)); $('start').hidden = has; $('work').hidden = !has; paintTop(); paintStage(); }
+  function paintBuild() { const has = !!(S.project && (S.project.versions.length || S.busy)); $('start').hidden = has; $('work').hidden = !has; paintTop(); paintStage(); paintSessions(); }
+
+  // ---------------------------------------------------------------- sessions
+  function paintSessions() {
+    const box = $('sessions'); box.textContent = '';
+    const cur = S.project && !S.readonly ? S.project.id : '';
+    if (S.busy && S.project && !S.project.id) { const b = el('div', 'sess busy'); b.setAttribute('aria-current', 'true'); b.append(el('i'), el('span', '', 'New build'), el('span')); box.appendChild(b); }
+    S.sessions.forEach((p) => { const row = el('div', `sess${p.live ? ' live' : ''}${S.busy && p.id === cur ? ' busy' : ''}`); row.tabIndex = 0; row.setAttribute('role', 'button'); row.setAttribute('aria-current', p.id === cur); row.title = `${p.name} · ${p.versions} version${p.versions === 1 ? '' : 's'} · ${ago(p.updated)}`;
+      const x = el('button', 'x', '×'); x.type = 'button'; x.setAttribute('aria-label', `Delete ${p.name}`);
+      x.onclick = async (e) => { e.stopPropagation(); if (!x.classList.contains('sure')) { x.classList.add('sure'); x.textContent = 'delete?'; setTimeout(() => { x.classList.remove('sure'); x.textContent = '×'; }, 3000); return; }
+        try { await api(`projects/${p.id}`, 'DELETE'); if (S.project && S.project.id === p.id) fresh(true); loadSessions(); } catch (err) { toast(err.message); } };
+      row.append(el('i'), el('span', '', p.name), x); row.onclick = () => open(p.id); row.onkeydown = (e) => { if (e.key === 'Enter') open(p.id); }; box.appendChild(row); });
+    if (!box.children.length) box.appendChild(el('div', 'none', 'Nothing built yet.'));
+  }
+  async function loadSessions() { try { S.sessions = (await api('projects')).projects; } catch (e) { /* the list stays as it was */ } paintSessions(); }
 
   // ---------------------------------------------------------------- building
   function logLine(log, text, cls) { const li = el('li', cls || '', text); log.appendChild(li); $('thread').scrollTop = $('thread').scrollHeight; return li; }
+  const tool = (li, name, arg, tail) => { li.textContent = ''; li.append(el('b', '', name)); if (arg) li.append(el('span', 'arg', `(${arg})`)); if (tail) li.append(` ${tail}`); return li; };
   // One piece of writing, with recovery: a cut-off or dropped answer is carried on from where it stopped, and an
   // empty one is asked for again, smaller. Each is tried once or twice, never in a loop.
   async function writeCode(input, log, live, seen) {
     let out = '', extra = '', lighter = false;
-    for (let part = 0; part < 3; part++) {
+    for (let part = 0; part < 4; part++) {
       const prompt = extra + (part === 0 ? input : `${input}\n\nYou were cut off. This is what you have written so far:\n\n${out}\n\nContinue from exactly where it stops. Reply with only the rest of the document, starting with the very next character. Repeat nothing, explain nothing.`);
       const base = out, t0 = Date.now(); let started = false, res, mind = null;
       try { res = await ask(prompt, { signal: S.ctl.signal, onNote: (n) => logLine(log, n, 'warn'),
-        // Some models share their reasoning as they go: the newest lines of it sit under the thinking step.
-        onThink: (all) => { if (started) return; if (!mind) { mind = el('li', 'mind'); live.think.after(mind); } mind.textContent = all.replace(/\*\*+/g, ' · ').replace(/\s+/g, ' ').replace(/^[ ·]+|[ ·]+$/g, '').slice(-260); },
+        // Some models share their reasoning as they go: the newest of it hangs under the thinking step.
+        onThink: (all) => { if (started) return; if (!mind) { mind = el('li', 'mind'); live.think.after(mind); } mind.textContent = all.replace(/\*\*+/g, ' · ').replace(/\s+/g, ' ').replace(/^[ ·]+|[ ·]+$/g, '').slice(-240); },
         onText: (text) => {
-        const all = base + text; if (!started) { started = true; live.think.textContent = `Thought for ${Math.round((Date.now() - t0) / 1000)} seconds`; live.think.className = 'done'; live.write = live.write || logLine(log, '', 'now'); }
-        live.write.textContent = `Writing index.html · ${lines(all)} lines`; $('code').textContent = all.replace(/^```(?:html)?\n?/i, ''); $('code').scrollTop = $('code').scrollHeight;
-        if (!seen.has('<style') && /<style/i.test(all)) { seen.add('<style'); logLine(log, 'Styling how it looks', 'sub'); }
-        if (!seen.has('<script') && /<script/i.test(all)) { seen.add('<script'); logLine(log, 'Writing how it behaves', 'sub'); }
-        for (const m of all.matchAll(/function\s+([A-Za-z_$][\w$]*)\s*\(/g)) if (!seen.has(m[1]) && seen.size < 26) { seen.add(m[1]); logLine(log, `${m[1]}()`, 'fn'); }
-      } }); } catch (e) {
+          const all = base + text; if (!started) { started = true; tool(live.think, 'Think', '', `${Math.round((Date.now() - t0) / 1000)}s`).className = 'done'; live.write = live.write || logLine(log, '', 'now'); }
+          tool(live.write, 'Write', 'index.html', `+${lines(all)} lines`); paintCode(all.replace(/^```(?:html)?\n?/i, ''), true);
+          if (!seen.has('<style') && /<style/i.test(all)) { seen.add('<style'); logLine(log, 'styles', 'sub'); }
+          if (!seen.has('<script') && /<script/i.test(all)) { seen.add('<script'); logLine(log, 'script', 'sub'); }
+          let grew = false; for (const m of all.matchAll(/function\s+([A-Za-z_$][\w$]*)\s*\(/g)) if (!seen.has(m[1]) && seen.size < 40) { seen.add(m[1]); live.names.push(`${m[1]}()`); grew = true; }
+          if (grew) { live.fns = live.fns || logLine(log, '', 'fn'); live.fns.textContent = live.names.slice(-9).join('  '); }
+        } }); } catch (e) {
         if (e && e.code === 'empty' && !lighter) { lighter = true; extra = 'Do not deliberate at length. Decide quickly on the simplest version that still feels good, about 300 lines, and start writing the document straight away.\n\n';
-          live.think.className = 'done'; live.think.textContent = `Thought for ${Math.round((Date.now() - t0) / 1000)} seconds`; logLine(log, 'It thought for too long and wrote nothing. Asking again for a smaller version.', 'warn'); live.think = logLine(log, 'Thinking', 'now'); part--; continue; }
-        if (!(e && e.code === 'upstream_error' && e.text && e.text.length > 400 && part < 2)) throw e;
+          tool(live.think, 'Think', '', `${Math.round((Date.now() - t0) / 1000)}s, wrote nothing`).className = 'warn'; logLine(log, 'Asking again for a smaller version', 'sub'); live.think = tool(logLine(log, '', 'now'), 'Think'); part--; continue; }
+        if (!(e && e.code === 'upstream_error' && e.text && e.text.length > 400 && part < 3)) throw e;
         res = { text: e.text, truncated: true, dropped: true };
       }
       out += part ? res.text.replace(/^```(?:html)?\n?/i, '') : res.text;
       if (!res.truncated) break;
-      if (part === 2) throw { code: 'incomplete' };
-      logLine(log, `${res.dropped ? 'The connection dropped' : 'Reached the length limit'} at ${lines(out)} lines. Carrying on.`, 'warn'); live.think = logLine(log, 'Thinking', 'now');
+      if (part === 3) throw { code: 'incomplete' };
+      logLine(log, `${res.dropped ? 'The connection ended' : 'Reached the length limit'} at ${lines(out)} lines. Continuing from there.`, 'warn'); live.think = tool(logLine(log, '', 'now'), 'Think');
     }
-    if (live.write) live.write.className = 'done';
-    const code = extract(out); if (!code) throw { code: 'incomplete' }; return code;
+    if (live.write) { live.write.className = 'done'; tool(live.write, 'Write', 'index.html', `+${lines(out)} lines`); }
+    const code = extract(out); if (!code) throw { code: 'incomplete' }; paintCode(code, false); return code;
   }
   function kitCard(plan) {
     const d = el('details', 'kit'), body = el('div'), list = el('ul');
@@ -355,121 +440,117 @@ Quality bar: this should look and feel like a finished product made by a careful
     text = (text || '').trim(); if (!text || S.busy || S.readonly) return;
     if (!S.project) S.project = { id: '', name: 'Untitled', versions: [], live: null, published: false };
     const p = S.project, first = !p.versions.length, had = p.versions.map((v, i) => `${i + 1}. ${v.say}`).join('\n');
-    const input = first ? `${RULES}\n\nBuild this: ${text}` : `${RULES}\n\nThis is the current build:\n\n${latest().code}\n\nWhat the person asked for so far:\n${had}\n\nTheir new request: ${text}\n\nReply with the complete updated HTML document.`;
+    let input = first ? `${RULES}\n\nBuild this: ${text}` : `${RULES}\n\nThis is the current build:\n\n${latest().code}\n\nWhat the person asked for so far:\n${had}\n\nTheir new request: ${text}\n\nReply with the complete updated HTML document.`;
     S.busy = true; S.ctl = new AbortController(); S.viewing = -1; S.tab = 'code';
     const turn = el('div', 'turn'), log = el('ol', 'log'); turn.append(el('div', 'you', text), log); let kit = null;
-    paintBuild(); paintThread(turn); $('idea').value = ''; $('change').value = ''; $('code').textContent = '';
-    logLine(log, 'Read your request', 'done');
-    const live = { think: logLine(log, `${label(S.model)} is thinking it through · 0:00`, 'now'), write: null }, seen = new Set(), began = Date.now();
-    const tick = setInterval(() => { if (live.think.className !== 'now') return; const s = Math.floor((Date.now() - began) / 1000); live.think.textContent = `${label(S.model)} is thinking it through · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }, 1000);
+    paintBuild(); paintThread(turn); $('idea').value = ''; $('change').value = ''; codeEl.textContent = '';
+    const live = { think: tool(logLine(log, '', 'now'), 'Think'), write: null, fns: null, names: [] }, seen = new Set(), began = Date.now(), spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+    const tick = setInterval(() => { const ms = Date.now() - began, st = $('status'); st.textContent = ''; st.append(el('b', '', spin[Math.floor(ms / 120) % spin.length]), ` ${label(S.model)} · ${clock(ms)} · esc to stop`);
+      if (live.think.className === 'now') tool(live.think, 'Think', '', clock(ms)); }, 120);
     // A fast second call: the plan in plain words, and whether this idea is bigger than a browser build.
-    ask(`Someone asked a builder for: "${text.slice(0, 500)}"${first ? '' : ' (a change to something already built)'}.
-The builder can only write one small web page that runs in a browser: no photos, 3D models, textures, game engines, saved data or servers.
+    const planned = ask(`Someone asked a builder for: "${text.slice(0, 500)}"${first ? '' : ' (a change to something already built)'}.
+The builder writes one web page that runs in a browser. It can use a design framework, icons, fonts, charts, real maps, animation and stock photographs, and realistic sample data inside the page. It cannot use real accounts, payments, live data from other services, saved data, game engines or 3D models.
 Reply with only a JSON object:
 {"steps": [4 short strings: what the builder will do, in order, each under 9 words, plain words],
- "browser_ok": true if a small web page can truly deliver what was asked, false if the real thing needs proper tools (realistic 3D, a game engine, video, a phone app, a database, and so on),
+ "brief": for a new build, a design brief of 8 to 12 short lines, written like a senior product designer briefing an engineer: the layout and its sections in order; navigation; a Google Fonts pairing; a palette with hex values (neutrals plus one accent); which toolkit pieces to use and where (Tailwind, Lucide icons, photographs for listings and hero, a map, a chart, animation); the key components and their states; the sample data to include (how many items, which fields); and the two interactions that must feel great. Be specific to this product, never generic,
+ "browser_ok": true if a small web page with sample data can deliver a convincing version of what was asked, false only if the real thing needs proper tools (realistic 3D, a game engine, video, a phone app, and so on),
  "why": one plain sentence saying why, only when browser_ok is false,
  "kit": [when browser_ok is false, 2 to 5 programs or plugins to install for the full version: {"name": exact product name, "does": what it is for in under 12 words, "cost": "free" or a short price note}],
  "access": when browser_ok is false, one or two sentences on how an AI coding assistant would work with those programs on the person's computer,
  "first_prompt": when browser_ok is false, the first message to give that assistant, under 60 words}
 Only name programs you are confident exist and are widely used. Prefer free ones.`, { quick: true, signal: S.ctl.signal })
-      .then((r) => { if (!S.busy) return; const plan = JSON.parse(r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1)), steps = Array.isArray(plan.steps) ? plan.steps : [];
-        const head = el('li', 'done', 'Made a plan'); log.insertBefore(head, live.think); steps.slice(0, 4).forEach((s, k) => log.insertBefore(el('li', 'sub', `${k + 1}. ${String(s).slice(0, 90)}`), live.think));
-        if (first && plan.browser_ok === false && Array.isArray(plan.kit) && plan.kit.length) { kit = kitCard(plan); log.insertBefore(el('li', 'warn', 'This idea is bigger than a browser build. Making a smaller version here.'), live.think); turn.appendChild(kit); } }, () => {});
+      .then((r) => { if (!S.busy) return null; const plan = JSON.parse(r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1)), steps = Array.isArray(plan.steps) ? plan.steps : [];
+        log.insertBefore(tool(el('li', 'done'), 'Plan'), live.think); steps.slice(0, 4).forEach((s, k) => log.insertBefore(el('li', 'sub', `${k + 1}. ${String(s).slice(0, 90)}`), live.think));
+        if (first && plan.browser_ok === false && Array.isArray(plan.kit) && plan.kit.length) { kit = kitCard(plan); log.insertBefore(el('li', 'warn', 'Bigger than a browser build: making a smaller version here'), live.think); turn.appendChild(kit); } return plan; }, () => null);
+    // A new build waits a moment for the design brief, so the code is written to a concrete design.
+    const plan = first ? await Promise.race([planned, new Promise((r) => setTimeout(() => r(null), 14000))]) : null;
+    const brief = !plan ? '' : Array.isArray(plan.brief) ? plan.brief.map(String).join('\n') : typeof plan.brief === 'string' ? plan.brief : '';
+    if (brief.length > 60) { input += `\n\nFollow this design brief closely:\n${brief.slice(0, 2600)}`;
+      const d = el('li', 'done'); tool(d, 'Design', 'brief'); log.insertBefore(d, live.think); brief.split('\n').filter((x) => x.trim()).slice(0, 12).forEach((x) => log.insertBefore(el('li', 'sub', x.replace(/^[-*\d.\s]+/, '').slice(0, 150)), live.think)); }
     try {
       let code = await writeCode(input, log, live, seen);
       // Run it. If it crashes straight away, hand the error back once.
-      const check = logLine(log, 'Running it to check', 'now');
-      const crashed = (c) => new Promise((done) => { S.onError = done; show(c); setTimeout(() => done(''), 2600); });
+      const check = tool(logLine(log, '', 'now'), 'Run', 'preview');
+      const crashed = (c) => new Promise((done) => { S.onError = done; frame.srcdoc = wrap(c); setTimeout(() => done(''), 2600); });
       let err = await crashed(code); S.onError = null;
       if (err && !S.ctl.signal.aborted) {
-        check.textContent = `It crashed: ${err.slice(0, 120)}`; check.className = 'warn'; live.think = logLine(log, 'Working out the fix', 'now'); live.write = null;
+        tool(check, 'Run', 'preview', `crashed: ${err.slice(0, 120)}`).className = 'warn'; live.think = tool(logLine(log, '', 'now'), 'Think'); live.write = null; live.fns = null;
         code = await writeCode(`${RULES}\n\nThis build:\n\n${code}\n\nfails when it loads with this error: "${err.slice(0, 300)}". Find the cause and reply with the complete corrected HTML document.`, log, live, seen);
-        const again = logLine(log, 'Running it again', 'now'); err = await crashed(code); S.onError = null; again.textContent = err ? `Still an error: ${err.slice(0, 100)}. Ask for a fix.` : 'It runs'; again.className = err ? 'warn' : 'done';
-      } else { check.textContent = 'It runs'; check.className = 'done'; }
+        const again = tool(logLine(log, '', 'now'), 'Run', 'preview'); err = await crashed(code); S.onError = null; tool(again, 'Run', 'preview', err ? `still fails: ${err.slice(0, 100)}` : 'ok').className = err ? 'warn' : 'done';
+      } else tool(check, 'Run', 'preview', 'ok').className = 'done';
+      logLine(log, `Done in ${clock(Date.now() - began)}`, 'done');
       p.versions.push({ say: text, code, model: S.model, at: Math.floor(Date.now() / 1000), logEl: log, kitEl: kit });
       if (first && (!p.name || p.name === 'Untitled')) p.name = nameOf(code);
       S.tab = 'preview'; clearInterval(tick); S.busy = false; paintBuild(); paintThread(); pane('preview'); save();
     } catch (e) {
       clearInterval(tick); S.busy = false; S.onError = null; const code = e && e.code;
-      logLine(log, code === 'cancelled' ? 'Stopped.' : `${SORRY[code] || 'That did not work. Try again.'}`, code === 'cancelled' ? 'warn' : 'err');
+      if (live.think.className === 'now') live.think.className = code === 'cancelled' ? 'warn' : 'err'; if (live.write && live.write.className === 'now') live.write.className = 'warn';
+      logLine(log, code === 'cancelled' ? 'Stopped' : `${SORRY[code] || 'That did not work. Try again.'}`, code === 'cancelled' ? 'warn' : 'err');
       (first ? $('idea') : $('change')).value = text; $('change').value = text;
       S.tab = 'preview'; if (latest()) show(latest().code); else if (code !== 'cancelled') { const again = el('button', 'btn', 'Try again'); again.type = 'button'; again.onclick = () => build(text); const li = el('li', 'sub'); li.appendChild(again); log.appendChild(li); }
-      paintTop(); paintStage(); if (!p.versions.length) { $('start').hidden = true; $('work').hidden = false; }
+      paintTop(); paintStage(); paintSessions(); if (!p.versions.length) { $('start').hidden = true; $('work').hidden = false; }
     }
   }
   const bare = (p) => ({ name: p.name, versions: p.versions.map((v) => ({ say: v.say, code: v.code, model: v.model, at: v.at })) });
   async function save() {
     const p = S.project; if (!p || !p.versions.length || S.readonly) return;
     try { const saved = p.id ? await api(`projects/${p.id}`, 'PUT', bare(p)) : await api('projects', 'POST', { ...bare(p), fork_of: p.fork_of || '' });
-      p.id = saved.id; p.live = saved.live; p.published = saved.published; history.replaceState(null, '', `#p/${p.id}`); paintTop(); }
+      p.id = saved.id; p.live = saved.live; p.published = saved.published; history.replaceState(null, '', `#p/${p.id}`); paintTop(); loadSessions(); }
     catch (e) { toast(`Not saved: ${e.message}`); }
   }
   async function forkAt(i) {
     const p = S.project; if (!p || S.busy) return;
     S.project = { id: '', name: `${p.name} (fork)`, fork_of: p.id, live: null, published: false, versions: p.versions.slice(0, i + 1).map((v) => ({ say: v.say, code: v.code, model: v.model, at: v.at })) };
-    S.readonly = false; S.viewing = -1; show(latest().code); paintBuild(); paintThread(); await save(); toast('Forked. This copy is yours to change.'); $('change').focus();
+    S.readonly = false; S.viewing = -1; show(latest().code); go('build'); paintThread(); await save(); toast('Forked. This copy is yours to change.'); $('change').focus();
   }
   $('fork').onclick = () => forkAt(S.project.versions.length - 1);
   const send = (form, box) => { form.addEventListener('submit', (e) => { e.preventDefault(); build(box.value); }); box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); build(box.value); } }); };
   send($('c1'), $('idea')); send($('c2'), $('change'));
   $('stop').onclick = () => S.ctl && S.ctl.abort();
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.busy && S.ctl) S.ctl.abort(); });
   $('pname').addEventListener('change', () => { if (S.project && !S.readonly) { S.project.name = $('pname').value.trim() || 'Untitled'; save(); } });
   $('deploy').onclick = async () => {
-    const p = S.project; if (!p || !p.id || S.busy) return; $('deploy').disabled = true; $('deploy').textContent = 'Deploying';
-    try { const r = await api(`projects/${p.id}/deploy`, 'POST', {}); p.live = { ...(p.live || {}), url: r.url, version: r.version }; toast('It is live.'); copyText(r.url, 'It is live. Link copied.'); }
+    const p = S.project; if (!p || !p.id || S.busy) return; $('deploy').disabled = true; $('deploy').textContent = 'Deploying…';
+    try { const r = await api(`projects/${p.id}/deploy`, 'POST', {}); p.live = { ...(p.live || {}), url: r.url, version: r.version }; copyText(r.url, 'Live. Link copied.'); loadSessions(); }
     catch (e) { toast(e.message); }
     paintTop();
   };
-  $('publish').onclick = async () => { const p = S.project; if (!p || !p.id) return; try { const saved = await api(`projects/${p.id}`, 'PUT', { published: !p.published }); p.published = saved.published; toast(p.published ? 'Published to Explore, with every prompt that made it.' : 'Removed from Explore.'); paintTop(); } catch (e) { toast(e.message); } };
+  $('publish').onclick = async () => { const p = S.project; if (!p || !p.id) return; try { const saved = await api(`projects/${p.id}`, 'PUT', { published: !p.published }); p.published = saved.published; toast(p.published ? 'Published to Explore, with its transcript.' : 'Removed from Explore.'); paintTop(); } catch (e) { toast(e.message); } };
 
   // ---------------------------------------------------------------- views
   function go(view) {
-    S.view = view; ['build', 'projects', 'explore'].forEach((v) => { $(`v-${v}`).hidden = v !== view; });
-    document.querySelectorAll('.nav button').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view));
-    const inBuild = view === 'build'; ['pname', 'live', 'publish', 'deploy'].forEach((id) => { if (!inBuild) $(id).hidden = true; });
-    if (inBuild) paintBuild(); if (view === 'projects') listProjects(); if (view === 'explore') listExplore();
+    S.view = view; $('v-build').hidden = view !== 'build'; $('v-explore').hidden = view !== 'explore'; $('to-explore').setAttribute('aria-current', view === 'explore'); document.body.classList.remove('nav');
+    if (view === 'build') paintBuild(); else { paintTop(); listExplore(); }
   }
-  document.querySelectorAll('.nav button').forEach((b) => { b.onclick = () => go(b.dataset.view); });
-  function fresh() { if (S.busy) return toast('A build is running. Stop it first.'); S.project = null; S.readonly = false; S.viewing = -1; show(''); history.replaceState(null, '', '#'); paintThread(); go('build'); $('idea').focus(); }
-  $('home').onclick = fresh;
+  function fresh(quiet) { if (S.busy) return toast('A build is running. Stop it first.'); S.project = null; S.readonly = false; S.viewing = -1; show(''); history.replaceState(null, '', '#'); paintThread(); go('build'); if (!quiet) $('idea').focus(); }
+  $('new').onclick = () => fresh(); $('to-explore').onclick = () => go('explore');
+  $('menu').onclick = () => document.body.classList.toggle('nav'); $('scrim').onclick = () => document.body.classList.remove('nav');
   async function open(id, readonly) {
     if (S.busy) return toast('A build is running. Stop it first.');
-    try { const p = await api(`projects/${id}`); S.project = p; S.readonly = !!readonly; S.viewing = -1; S.tab = 'preview'; show(latest().code); history.replaceState(null, '', readonly ? '#' : `#p/${p.id}`); go('build'); paintThread(); }
+    try { const p = await api(`projects/${id}`); S.project = p; S.readonly = !!readonly; S.viewing = -1; S.tab = 'preview'; show(latest().code); history.replaceState(null, '', readonly ? '#' : `#p/${p.id}`); go('build'); paintThread(); pane('preview'); }
     catch (e) { toast(e.message); }
-  }
-  async function listProjects() {
-    const box = $('plist'); box.textContent = '';
-    try { const { projects } = await api('projects');
-      if (!projects.length) { box.appendChild(el('div', 'empty', 'Nothing yet. Build something and it is kept here.')); return; }
-      projects.forEach((p) => { const row = el('div', 'rowi'), meta = el('div', 'meta'), acts = el('div', 'acts');
-        meta.append(el('span', '', `${p.versions} version${p.versions === 1 ? '' : 's'}`), el('span', '', p.model), el('span', '', ago(p.updated)));
-        if (p.published) meta.append(el('span', '', 'Published')); if (p.live) { const a = el('a', '', p.live.replace(/^https:\/\//, '')); a.href = p.live; a.target = '_blank'; a.rel = 'noopener'; a.style.color = 'var(--accent)'; meta.append(a); }
-        const o = el('button', 'btn', 'Open'); o.type = 'button'; o.onclick = () => open(p.id);
-        const d = el('button', 'btn quiet danger', 'Delete'); d.type = 'button'; d.onclick = async () => { if (d.dataset.sure !== '1') { d.dataset.sure = '1'; d.textContent = 'Delete for good?'; setTimeout(() => { d.dataset.sure = ''; d.textContent = 'Delete'; }, 3000); return; }
-          try { await api(`projects/${p.id}`, 'DELETE'); if (S.project && S.project.id === p.id) { S.project = null; show(''); } listProjects(); } catch (e) { toast(e.message); } };
-        acts.append(o, d); row.append(el('h2', '', p.name), el('p', '', p.first), meta, acts); box.appendChild(row); });
-    } catch (e) { box.appendChild(el('div', 'empty', e.message)); }
   }
   async function listExplore() {
     const box = $('elist'); box.textContent = '';
     try { const { projects } = await api('explore');
-      if (!projects.length) { box.appendChild(el('div', 'empty', 'Nothing is published yet. Open a project and press Publish.')); return; }
+      if (!projects.length) { box.appendChild(el('div', 'blank', 'Nothing is published yet.\nOpen a session and press Publish.')); return; }
       projects.forEach((p) => { const card = el('button', 'card'), meta = el('div', 'meta'); card.type = 'button';
-        meta.append(el('span', '', `${p.versions} prompt${p.versions === 1 ? '' : 's'}`), el('span', '', p.model), el('span', '', ago(p.updated))); if (p.fork_of) meta.append(el('span', '', 'A fork'));
-        card.append(el('h2', '', p.name), el('p', '', p.first), meta); card.onclick = () => open(p.id, true); box.appendChild(card); });
-    } catch (e) { box.appendChild(el('div', 'empty', e.message)); }
+        meta.append(el('span', '', `${p.versions} prompt${p.versions === 1 ? '' : 's'}`), el('span', '', p.model), el('span', '', ago(p.updated))); if (p.fork_of) meta.append(el('span', '', 'fork'));
+        card.append(el('h2', '', p.name), el('p', '', `› ${p.first}`), meta); card.onclick = () => open(p.id, true); box.appendChild(card); });
+    } catch (e) { box.appendChild(el('div', 'blank', e.message)); }
   }
   $('signout').onclick = async () => { await fetch('logout', { method: 'POST' }); location.reload(); };
 
   // ---------------------------------------------------------------- start
   IDEAS.forEach((text) => { const b = el('button', '', text); b.type = 'button'; b.onclick = () => { $('idea').value = text; $('idea').focus(); }; $('ideas').appendChild(b); });
-  function setModel(key) { S.model = key; try { localStorage.setItem('ft-model', key); } catch (e) {} [$('model1'), $('model2')].forEach((s) => { s.value = key; }); }
-  api('models').then(({ models, deploy, storage }) => {
+  function setModel(key) { S.model = key; try { localStorage.setItem('ft-model', key); } catch (e) {} [$('model1'), $('model2')].forEach((s) => { s.value = key; }); hello(); }
+  function hello() { const h = $('hello'); h.textContent = ''; h.append(el('b', '', 'fork&tell'), ' · ', el('em', '', label(S.model)), ` · ${S.sessions.length} session${S.sessions.length === 1 ? '' : 's'}\nDescribe an app. The agent plans it, writes it, runs it, and fixes what breaks.`); }
+  api('models').then(async ({ models, deploy, storage }) => {
     S.models = models; S.canDeploy = deploy; $('notice').hidden = storage !== 'temporary';
     [$('model1'), $('model2')].forEach((s) => { models.forEach((m) => { const o = el('option', '', m.label); o.value = m.key; s.appendChild(o); }); s.onchange = () => setModel(s.value); });
     let kept = ''; try { kept = localStorage.getItem('ft-model') || ''; } catch (e) {}
     setModel(models.some((m) => m.key === kept) ? kept : models[0].key);
+    await loadSessions(); hello();
     const m = location.hash.match(/^#p\/([a-f0-9]{12})$/); if (m) open(m[1]); else go('build');
   }, (e) => toast(e.message));
   go('build');
