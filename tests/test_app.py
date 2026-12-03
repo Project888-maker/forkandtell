@@ -572,3 +572,10 @@ def test_a_sandbox_that_will_not_start_says_why_without_leaking_a_token(signed_i
     made = signed_in.post("/api/apps").json()
     events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "text": "Go"}))
     assert events[-1]["error"] == "sandbox" and "HTTP 403: Not authorized" in events[-1]["why"] and "abcdefghij" not in events[-1]["why"]
+
+
+def test_on_vercel_with_a_database_nothing_is_written_beside_the_code(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("DATABASE_URL", "postgres://example")
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    assert ft.storage() == "database" and str(ft._data()) == "/tmp/forkandtell"
