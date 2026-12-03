@@ -19,8 +19,8 @@ from pathlib import Path
 
 PORT = 3000                 # the one port a project's app is served on
 SESSION_SECONDS = 20 * 60   # a sandbox stops this long after it was started ...
-TOP_UP_BELOW = 8 * 60       # ... unless work is still going on when this little is left,
-TOP_UP_SECONDS = 15 * 60    # in which case it gets this much more
+TOP_UP_BELOW = 8 * 60       # ... unless work is still going on when this little is left: it is then given more,
+LINGER_SECONDS = 20 * 60    # and when the work is done it stays awake this long, for the person to use what was built
 MAX_OUTPUT = 6000           # how much of a command's output the model is shown
 
 # Nobody is at the keyboard in a sandbox: tools are told to take the default answer instead of asking.
@@ -61,6 +61,13 @@ _UP = f"(exec 3<>/dev/tcp/127.0.0.1/{PORT}) 2>/dev/null && echo up || echo down"
 
 class _Base:
     address = ""
+
+    async def stay(self, seconds: float) -> None:
+        """Make sure the sandbox stays awake at least this long from now."""
+
+    async def seen_from_outside(self) -> str:
+        """Empty when the app can be reached at its address; otherwise what is wrong, for the agent to fix."""
+        return ""
 
     async def close(self) -> None:
         """Let go of the connection to the sandbox service. The sandbox itself carries on."""
@@ -116,7 +123,7 @@ class Local(_Base):
 
 class Vercel(_Base):
     def __init__(self, box, client=None):
-        self.box, self.client = box, client
+        self.box, self.client, self.added = box, client, 0
         route = next((r for r in box.routes if r.port == PORT), None)
         self.address = (route.url if route else "") or ""
 
@@ -128,6 +135,35 @@ class Vercel(_Base):
         except asyncio.TimeoutError:
             return 124, f"The command was stopped after {int(timeout)} seconds."
         return done.returncode, (done.stdout or b"").decode("utf-8", "replace")
+
+    async def stay(self, seconds: float) -> None:
+        try:  # more time is a nicety: without it the sandbox sleeps sooner and wakes on the next command
+            session = self.box.current_session
+            if not (session and session.started_at and session.execution_time_limit):
+                return
+            started = session.started_at / (1000 if session.started_at > 1e11 else 1)   # the service counts in milliseconds
+            left = started + session.execution_time_limit.total_seconds() + self.added - time.time()
+            if left < seconds:
+                more = int(seconds - left) + 60
+                await self.box.extend_execution_time_limit(more)
+                self.added += more
+        except Exception:
+            pass
+
+    async def seen_from_outside(self) -> str:
+        if not self.address:
+            return ""
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=15, follow_redirects=True) as http:
+                answer = await http.get(self.address)
+        except Exception:
+            return ""
+        if answer.status_code == 502 and "NOT_LISTENING" in answer.text:
+            return (f"The server answers inside the sandbox but cannot be reached from outside. It must listen on 0.0.0.0 "
+                    f"(all interfaces), not on localhost or 127.0.0.1, and on port {PORT}. Change that and call preview again.")
+        return ""
 
     async def close(self) -> None:
         if self.client is not None:
@@ -221,16 +257,9 @@ async def open_sandbox(name: str, headers=None, data_dir: Path | None = None) ->
     box, client = await _connect(headers, lambda c: c.get_or_create_sandbox(
         name=name, ports=[PORT], persistent=True, execution_time_limit=SESSION_SECONDS, resources=vs.SandboxResources(vcpus=2)))
     box = box[0]
-    session = box.current_session
-    try:  # running low while work goes on: give it more time, so a build is not cut off halfway
-        if session and session.started_at and session.execution_time_limit:
-            started = session.started_at / (1000 if session.started_at > 1e11 else 1)  # the service counts in milliseconds
-            left = started + session.execution_time_limit.total_seconds() - time.time()
-            if left < TOP_UP_BELOW:
-                await box.extend_execution_time_limit(TOP_UP_SECONDS)
-    except Exception:  # more time is a nicety; the sandbox wakes again on the next command either way
-        pass
-    return Vercel(box, client)
+    made = Vercel(box, client)
+    await made.stay(TOP_UP_BELOW)   # running low while work goes on: more time, so a build is not cut off halfway
+    return made
 
 
 async def destroy(name: str, headers=None, data_dir: Path | None = None) -> None:

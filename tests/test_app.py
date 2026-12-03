@@ -439,6 +439,7 @@ def test_the_agent_writes_runs_and_reports_in_its_sandbox(signed_in, monkeypatch
     results = results[2:]
     assert "hello there" in results[2]["tail"] and "tea,2" in results[2]["tail"] and results[2]["tail"].endswith("[exit code: 3]")
     assert events[-1] == {"done": True, "more": False, "preview": ""}
+    assert events[1] == {"note": "Sandbox ready"} and events[2] == {"thinking": True} and sum("thinking" in e for e in events) == 3
     folder = tmp_path / "sandboxes" / made["sandbox"]
     assert (folder / "site" / "hello.txt").read_text() == "hello there\n" and not (tmp_path / "sandboxes" / "outside.txt").exists()
     # the model saw the system prompt, the request with its attachment, and then each result

@@ -876,6 +876,9 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
             return False, "preview needs the command that starts the server."
         up, log = await box.serve(command)
         project["serve"], project["preview"] = command, box.address
+        wrong = await box.seen_from_outside() if up else ""
+        if wrong:
+            return False, f"{wrong}\nServer log:\n{log}"
         if up:
             return True, f"The app is up on port {sandbox.PORT}. The person sees it at {box.address}\nServer log:\n{log}"
         return False, f"Nothing answered on port {sandbox.PORT} after 40 seconds. Server log:\n{log}"
@@ -911,6 +914,7 @@ async def _agent(project: dict, served: str, headers):
                 await box.run(connectors.GIT_SETUP, timeout=20)
             for upload in project.pop("_uploads", []):
                 await box.write(f"uploads/{upload[0]}", upload[1])
+            yield _line(note="Sandbox ready")
         except Exception as exc:
             logger.error("the sandbox of %s could not be opened: %s", project["id"], str(exc)[:600])
             # The reason goes to the page as well: whoever is signed in runs this workspace, and it is what they need to fix it.
@@ -938,6 +942,8 @@ async def _agent(project: dict, served: str, headers):
                         "changed files by themselves; call preview again only if this one needs a restart. Never start a server with bash.")
             messages.append({"role": "user", "content": f"(A note from the tool, not the person.\n{now})"})
             text, calls, finish = "", {}, ""
+            await box.stay(sandbox.TOP_UP_BELOW)
+            yield _line(thinking=True)   # the model has been asked: the page shows that it is thinking until its first word
             for attempt in range(MODEL_TRIES):
                 try:
                     async for event in _agent_deltas(served, messages + ([{"role": "user", "content": HURRY}] if attempt else [])):
@@ -982,6 +988,7 @@ async def _agent(project: dict, served: str, headers):
                 message["tool_calls"] = [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in ordered]
             chat.append(message)
             if not ordered:
+                await box.stay(sandbox.LINGER_SECONDS)   # the work is done: the sandbox stays up for the person to look at it
                 project["updated"] = int(time.time())
                 await _io(_save, project)
                 yield _line(done=True, more=False, preview=project.get("preview") or "")
@@ -1112,6 +1119,7 @@ async def app_wake(project_id: str, request: Request):
     try:
         box = await sandbox.open_sandbox(project["sandbox"], request.headers, _data())
         box.env = connectors.environment(await _io(_connected), _secret())
+        await box.stay(sandbox.LINGER_SECONDS)
         up = await box.up() or (await box.serve(project["serve"]))[0]
     except Exception as exc:
         logger.error("the sandbox of %s could not be woken: %s", project_id, str(exc)[:400])
