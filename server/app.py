@@ -845,6 +845,12 @@ async def _do(box, project: dict, name: str, args: dict) -> tuple[bool, str]:
     return False, f"There is no tool called {name}."
 
 
+def _plain(reason: str) -> str:
+    """An error's text, safe and short enough to show: no tokens, no long identifiers."""
+    reason = re.sub(r"(eyJ[\w-]{10,}\.[\w.-]+|[A-Za-z0-9_-]{32,})", "…", reason)
+    return re.sub(r"\s+", " ", reason).strip()[:400]
+
+
 def _short(name: str, args: dict) -> str:
     """What a call is, in a few words, for the transcript."""
     if name in ("bash", "preview"):
@@ -856,7 +862,7 @@ async def _agent(project: dict, served: str, headers):
     """The agent's work on one request, as lines of JSON for the page."""
     global _running
     _running += 1
-    began, chat = time.time(), project["chat"]
+    began, chat, box = time.time(), project["chat"], None
     try:
         yield _line(note="Waking the sandbox")
         try:
@@ -869,8 +875,9 @@ async def _agent(project: dict, served: str, headers):
             for upload in project.pop("_uploads", []):
                 await box.write(f"uploads/{upload[0]}", upload[1])
         except Exception as exc:
-            logger.error("the sandbox of %s could not be opened: %s", project["id"], str(exc)[:400])
-            yield _line(error="sandbox")
+            logger.error("the sandbox of %s could not be opened: %s", project["id"], str(exc)[:600])
+            # The reason goes to the page as well: whoever is signed in runs this workspace, and it is what they need to fix it.
+            yield _line(error="sandbox", why=_plain(str(exc)))
             return
         pictures = project.pop("_pictures", [])
         last_call, repeats = None, 0
@@ -971,6 +978,8 @@ async def _agent(project: dict, served: str, headers):
         yield _line(done=True, more=True)
     finally:
         _running -= 1
+        if box is not None:
+            await box.close()
 
 
 def _app(project_id: str) -> dict | None:
@@ -1060,10 +1069,11 @@ async def app_wake(project_id: str, request: Request):
         up = await box.up() or (await box.serve(project["serve"]))[0]
     except Exception as exc:
         logger.error("the sandbox of %s could not be woken: %s", project_id, str(exc)[:400])
-        return JSONResponse({"error": "The sandbox could not be started. The reason is in the server log."}, status_code=502)
+        return JSONResponse({"error": f"The sandbox could not be started: {_plain(str(exc))[:200]}"}, status_code=502)
     if box.address and box.address != project.get("preview"):
         project["preview"] = box.address
         await _io(_save, project)
+    await box.close()
     return {"preview": box.address, "up": up}
 
 

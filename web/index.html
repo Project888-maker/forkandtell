@@ -585,7 +585,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
         else if (m.call) { const li = ui.cur[ui.order[ui.next++]] || logLine(log, '', 'now'); tool(li, TOOL[m.call.name] || m.call.name, m.call.arg); ui.byId[m.call.id] = li; li.dataset.tool = m.call.name; }
         else if (m.result) { const li = ui.byId[m.result.id]; ui.closed = true; if (li) { li.className = m.result.ok ? 'done' : 'warn'; if (!m.result.ok) li.appendChild(el('pre', '', String(m.result.tail).slice(-500))); }
           if (m.preview) { p.preview = m.preview; p.up = true; $('appframe').dataset.url = ''; paintStage(); pane('preview'); } }
-        else if (m.error) throw { code: String(m.error) };
+        else if (m.error) throw { code: String(m.error), why: m.why ? String(m.why) : '' };
         else if (m.done) { if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } return !!m.more; } } } }
     catch (e) { if (e && e.code) throw e; throw { code: S.ctl.signal.aborted ? 'cancelled' : 'upstream_error' }; }
     // The stream ended without its closing line: the server's time for one request ran out. The work so far is kept.
@@ -607,6 +607,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     } catch (e) {
       const code = e && e.code; Object.values(ui.cur).forEach((li) => { if (li.className === 'now') li.className = 'warn'; });
       logLine(log, code === 'cancelled' ? 'Stopped' : SORRY[code] || (e && e.message) || 'That did not work. Try again.', code === 'cancelled' ? 'warn' : 'err');
+      if (e && e.why) logLine(log, e.why, 'sub');
       if (!p.id) { S.project = null; $('idea').value = text; }
     }
     clearInterval(tick); S.busy = false; if (ui.mind) ui.mind.remove();

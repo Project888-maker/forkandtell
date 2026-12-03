@@ -57,6 +57,9 @@ _UP = f"(exec 3<>/dev/tcp/127.0.0.1/{PORT}) 2>/dev/null && echo up || echo down"
 
 class _Base:
     address = ""
+
+    async def close(self) -> None:
+        """Let go of the connection to the sandbox service. The sandbox itself carries on."""
     env: dict[str, str] = {}   # the connected services' secrets, given to every command
 
     async def run(self, script: str, *, data: bytes | None = None, timeout: float = 120) -> tuple[int, str]:
@@ -108,8 +111,8 @@ class Local(_Base):
 
 
 class Vercel(_Base):
-    def __init__(self, box):
-        self.box = box
+    def __init__(self, box, client=None):
+        self.box, self.client = box, client
         route = next((r for r in box.routes if r.port == PORT), None)
         self.address = (route.url if route else "") or ""
 
@@ -118,12 +121,82 @@ class Vercel(_Base):
                                           kill_after=timeout, env=self.env or None, **({"input": data} if data is not None else {}))
         return done.returncode, (done.stdout or b"").decode("utf-8", "replace")
 
+    async def close(self) -> None:
+        if self.client is not None:
+            try:
+                await self.client.aclose()
+            except Exception:
+                pass
+
     async def _start(self, command: str) -> None:
         import subprocess
 
         # Started as its own command, so it outlives the call that started it.
         await self.box.create_command("bash", ["-c", _serve_script(command) + " wait"], env=self.env or None,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+_team: dict[str, str] = {}
+
+
+async def _team_of(token: str, project: str) -> str:
+    """The team a project belongs to, asked of Vercel once (the server is told its project, not its team)."""
+    if project not in _team:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=15) as http:
+            answer = await http.get(f"https://api.vercel.com/v9/projects/{project}", headers={"Authorization": f"Bearer {token}"})
+        _team[project] = str((answer.json() or {}).get("accountId") or "") if answer.status_code == 200 else ""
+    return _team[project]
+
+
+async def _ways_in(headers) -> list[tuple[str, dict]]:
+    """The credentials this server could use for its sandboxes, best first, each with a name for the log.
+
+    On Vercel every request carries a short-lived token for the project itself. Failing that, an access
+    token set as VERCEL_TOKEN works too, together with the project and its team.
+    """
+    ways = []
+    project, team = os.getenv("VERCEL_PROJECT_ID", "").strip(), os.getenv("VERCEL_TEAM_ID", "").strip()
+    own = ((headers.get("x-vercel-oidc-token") if headers is not None else "") or os.getenv("VERCEL_OIDC_TOKEN", "")).strip()
+    if own:
+        try:
+            from vercel.oidc.token import decode_oidc_payload
+
+            inside = decode_oidc_payload(own)
+        except Exception:
+            inside = {}
+        who = {"token": own, "project_id": project or str(inside.get("project_id") or ""), "team_id": team or str(inside.get("owner_id") or "")}
+        if who["project_id"] and who["team_id"]:
+            ways.append(("the project's own token", who))
+    token = os.getenv("VERCEL_TOKEN", "").strip()
+    if token and project:
+        team = team or await _team_of(token, project)
+        if team:
+            ways.append(("VERCEL_TOKEN", {"token": token, "project_id": project, "team_id": team}))
+    return ways
+
+
+async def _connect(headers, ask):
+    """Do `ask` with a client for the sandbox service, trying each way in until one is let through.
+    Returns (what it answered, the client). When none works, the error says why each was refused."""
+    from vercel import sandbox as vs
+
+    refused = []
+    for label, who in await _ways_in(headers):
+        async def credentials(who=who):
+            return vs.SandboxCredentials(**who)
+
+        client = vs.SandboxClient.create(options=vs.SandboxServiceOptions(credentials_factory=credentials))
+        try:
+            return await ask(client), client
+        except Exception as exc:
+            await client.aclose()
+            refused.append(f"{label}: {str(exc)[:200]}")
+    if not refused:
+        raise RuntimeError("this server has no credentials for sandboxes: no project token came with the request "
+                           f"and {'VERCEL_PROJECT_ID' if os.getenv('VERCEL_TOKEN') else 'VERCEL_TOKEN'} is not set")
+    raise RuntimeError("; ".join(refused))
 
 
 async def open_sandbox(name: str, headers=None, data_dir: Path | None = None) -> _Base:
@@ -136,12 +209,10 @@ async def open_sandbox(name: str, headers=None, data_dir: Path | None = None) ->
     if which != "vercel":
         raise RuntimeError("no sandbox is set up on this server")
     from vercel import sandbox as vs
-    from vercel.headers import set_headers
 
-    set_headers(headers)  # on Vercel the request carries the token that lets this project use its sandboxes
-    box, _ = await vs.get_or_create_sandbox(name=name, ports=[PORT], persistent=True,
-                                            execution_time_limit=SESSION_SECONDS,
-                                            resources=vs.SandboxResources(vcpus=2))
+    box, client = await _connect(headers, lambda c: c.get_or_create_sandbox(
+        name=name, ports=[PORT], persistent=True, execution_time_limit=SESSION_SECONDS, resources=vs.SandboxResources(vcpus=2)))
+    box = box[0]
     session = box.current_session
     try:  # running low while work goes on: give it more time, so a build is not cut off halfway
         if session and session.started_at and session.execution_time_limit:
@@ -151,7 +222,7 @@ async def open_sandbox(name: str, headers=None, data_dir: Path | None = None) ->
                 await box.extend_execution_time_limit(TOP_UP_SECONDS)
     except Exception:  # more time is a nicety; the sandbox wakes again on the next command either way
         pass
-    return Vercel(box)
+    return Vercel(box, client)
 
 
 async def destroy(name: str, headers=None, data_dir: Path | None = None) -> None:
@@ -164,9 +235,8 @@ async def destroy(name: str, headers=None, data_dir: Path | None = None) -> None
 
         shutil.rmtree((data_dir or Path("data")) / "sandboxes" / name, ignore_errors=True)
     elif which == "vercel":
-        from vercel import sandbox as vs
-        from vercel.headers import set_headers
-
-        set_headers(headers)
-        box = await vs.get_sandbox(name=name)
-        await box.destroy(delete_orphan_snapshots=True)
+        box, client = await _connect(headers, lambda c: c.get_sandbox(name=name))
+        try:
+            await box.destroy(delete_orphan_snapshots=True)
+        finally:
+            await client.aclose()
