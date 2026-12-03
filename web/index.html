@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Fork & Tell</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%238fb4ff%22/%3E%3Cg transform=%22translate(4.2 4.6) scale(.72)%22 fill=%22none%22 stroke=%22%230b0c0e%22 stroke-width=%222.6%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M9 21.5v-11%22/%3E%3Cpath d=%22M9 17.5c0-4.5 11-2 12.5-6%22/%3E%3Ccircle cx=%229%22 cy=%227.5%22 r=%222.8%22/%3E%3Ccircle cx=%229%22 cy=%2224.5%22 r=%222.8%22 fill=%22%230b0c0e%22/%3E%3Crect x=%2215.5%22 y=%223.5%22 width=%2213%22 height=%228%22 rx=%222.5%22 fill=%22%230b0c0e%22 stroke-width=%221.6%22/%3E%3C/g%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap">
 <style>
 /* An agent console. Three columns: sessions, the transcript of what the agent does, and the thing it
@@ -34,7 +35,7 @@ button { cursor: pointer; background: none; border: 0; padding: 0 }
 /* sessions */
 .side { width: 248px; flex: none; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0 }
 .brand { height: 48px; display: flex; align-items: center; padding: 0 14px; font: 600 13px/1 var(--mono); letter-spacing: .02em; gap: 8px }
-.brand i { width: 8px; height: 8px; border-radius: 2px; background: var(--accent); font-style: normal }
+.brand .logo { width: 18px; height: 18px; color: var(--accent); flex: none }
 .new { margin: 4px 10px 10px; height: 34px; border: 1px solid var(--line-2); border-radius: 8px; display: flex; align-items: center; gap: 8px; padding: 0 10px; font-weight: 500; font-size: 13px }
 .new:hover { background: var(--raise) } .new kbd { margin-left: auto; font: 400 11px/1 var(--mono); color: var(--faint) }
 .cap { padding: 10px 14px 6px; font: 500 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint) }
@@ -117,6 +118,11 @@ select { height: 28px; border-radius: 6px; border: 1px solid var(--line); backgr
 .log li.sub::before, .log li.fn::before, .log li.mind::before { content: "⎿"; left: 20px; font-size: 12px; line-height: 1.7; color: var(--faint); animation: none }
 .log li.sub + li.sub::before, .log li.fn + li.fn::before { content: "" }
 .log li.fn { color: var(--faint) } .log li.mind { color: var(--faint); font-style: italic }
+.log li.say { padding-left: 0; color: var(--ink); white-space: pre-wrap; margin: 4px 0 } .log li.say::before { content: none }
+.log li pre { margin: 3px 0 2px; padding: 7px 9px; border-radius: 6px; background: var(--raise); color: var(--dim); font: 400 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow: auto }
+.mode { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; width: max-content }
+.mode button { height: 26px; padding: 0 11px; border-radius: 6px; font: 500 12px/1 var(--mono); color: var(--faint) } .mode button:hover { color: var(--ink) } .mode button[aria-pressed="true"] { background: var(--raise); color: var(--ink) }
+.tabs a { align-self: center; padding: 0 10px; font: 500 12px/1 var(--mono); color: var(--faint); text-decoration: none } .tabs a:hover { color: var(--ink) }
 .log li b { font-weight: 500; color: var(--ink) } .log li .arg { color: var(--dim) } .log li .n { color: var(--ok) }
 @keyframes pulse { 50% { opacity: .25 } }
 .result { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px }
@@ -176,7 +182,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
 </head>
 <body>
 <aside class="side" id="side">
-  <div class="brand"><i></i>fork&amp;tell</div>
+  <div class="brand"><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21.5v-11"/><path d="M9 17.5c0-4.5 11-2 12.5-6"/><circle cx="9" cy="7.5" r="2.8"/><circle cx="9" cy="24.5" r="2.8" fill="currentColor"/><rect x="15.5" y="3.5" width="13" height="8" rx="2.5" fill="currentColor" stroke-width="1.6"/></svg>fork&amp;tell</div>
   <button class="new" id="new" type="button"><span>+</span>New build</button>
   <div class="cap">Sessions</div>
   <div class="sessions" id="sessions"></div>
@@ -204,13 +210,14 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
       <div class="start" id="start">
         <div class="hello" id="hello"></div>
         <h1>What do you want to build?</h1>
+        <div class="mode" id="mode" hidden><button type="button" data-mode="page" aria-pressed="true">Page</button><button type="button" data-mode="app" aria-pressed="false">App</button></div>
         <form class="prompt" id="c1">
           <div class="chips" data-chips></div>
           <div class="in"><textarea id="idea" aria-label="What do you want to build?" placeholder="A habit tracker for three daily habits, with streaks"></textarea></div>
           <div class="row"><button class="plus" type="button" data-plus aria-label="Add files, or see the commands">+</button><select id="model1" aria-label="Model"></select><span class="status">⏎ build · / commands · drop or paste files</span><div class="grow"></div><button class="btn primary" id="go1">Build</button></div>
         </form>
         <div class="ideas" id="ideas"></div>
-        <p class="fine">Builds are single-page web apps with a real toolkit: a design framework, icons, fonts, charts, maps, animation and photos. Not yet: accounts, payments, saved data, live data from other services.</p>
+        <p class="fine" id="fine">Builds are single-page web apps with a real toolkit: a design framework, icons, fonts, charts, maps, animation and photos. Not yet: accounts, payments, saved data, live data from other services.</p>
       </div>
 
       <div class="work" id="work" data-pane="chat" hidden>
@@ -235,11 +242,14 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
             <button type="button" data-size="phone" aria-pressed="false">Phone</button>
             <span class="meta" id="vnote"></span>
             <div class="grow"></div>
+            <a id="openurl" target="_blank" rel="noopener" hidden>Open ↗</a>
             <button type="button" id="copy">Copy</button>
             <button type="button" id="reload">Reload</button>
           </div>
           <div class="canvas" id="canvas">
             <iframe id="frame" title="The build" sandbox="allow-scripts"></iframe>
+            <iframe id="appframe" title="The app" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" hidden></iframe>
+            <div class="blank" id="nopreview" hidden></div>
             <div class="code" id="code" hidden></div>
           </div>
         </div>
@@ -291,7 +301,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
     return { text, truncated };
   }
   const SORRY = { unavailable: 'That model is unavailable right now. Pick another one.', limit: 'The hourly build limit is reached. Try again later.', busy: 'Too many builds are running at once. Try again in a moment.',
-    empty: 'The model thought for too long and wrote nothing. Ask for something smaller, or split it into steps.', incomplete: 'The answer was cut short and could not be completed. Ask for something smaller.', upstream_error: 'The model stopped answering. Try again.' };
+    empty: 'The model thought for too long and wrote nothing. Ask for something smaller, or split it into steps.', incomplete: 'The answer was cut short and could not be completed. Ask for something smaller.', upstream_error: 'The model stopped answering. Try again.', sandbox: 'The sandbox could not be started. Try again in a moment.' };
 
   // ---------------------------------------------------------------- what a build is, and how one is asked for
   const RULES = `You are the builder inside a tool where people make small web apps by describing them.
@@ -336,7 +346,9 @@ Quality bar: this should look and feel like a finished product made by a careful
   const lines = (code) => code.split('\n').length;
 
   // ---------------------------------------------------------------- state
-  const S = { view: 'build', models: [], model: '', canDeploy: false, sessions: [], project: null, readonly: false, viewing: -1, busy: false, ctl: null, onError: null, tab: 'preview' };
+  const S = { view: 'build', models: [], model: '', canDeploy: false, sessions: [], project: null, readonly: false, viewing: -1, busy: false, ctl: null, onError: null, tab: 'preview', mode: 'page', sandbox: false };
+  // An app project has its own sandbox: the agent works there, and the preview is the server it started.
+  const isApp = (p) => !!p && p.kind === 'app';
   const label = (key) => (S.models.find((m) => m.key === key) || {}).label || key || 'a model';
   const latest = () => S.project && S.project.versions[S.project.versions.length - 1];
   const shown = () => S.project && S.project.versions[S.viewing < 0 ? S.project.versions.length - 1 : S.viewing];
@@ -355,7 +367,11 @@ Quality bar: this should look and feel like a finished product made by a careful
   function show(code) { frame.srcdoc = code ? wrap(code) : ''; codeEl.textContent = ''; paintCode(code || '', false); codeEl.scrollTop = 0; }
   addEventListener('message', (e) => { if (e.source !== frame.contentWindow || !e.data || e.data.ft !== 'error') return; if (S.onError) S.onError(String(e.data.m || 'unknown error')); });
   function paintStage() {
-    const v = shown(), n = S.project ? S.project.versions.length : 0;
+    const v = shown(), n = S.project ? S.project.versions.length : 0, app = isApp(S.project), up = app && S.project.up && !!S.project.preview;
+    document.querySelector('[data-tab="code"]').hidden = app; $('copy').textContent = app ? 'Copy link' : 'Copy'; $('appframe').hidden = !up; $('nopreview').hidden = !app || up; $('openurl').hidden = !up;
+    if (app) { $('vnote').textContent = up ? S.project.preview.replace(/^https?:\/\//, '') : ''; codeEl.hidden = true; frame.hidden = true; $('openurl').href = up ? S.project.preview : '#';
+      $('nopreview').textContent = S.project.waking ? 'Waking the sandbox…' : 'No preview yet.\nIt appears here when the agent starts the app.';
+      if (up && $('appframe').dataset.url !== S.project.preview) { $('appframe').dataset.url = S.project.preview; $('appframe').src = S.project.preview; } return; }
     $('vnote').textContent = !v ? '' : `v${S.viewing >= 0 ? S.viewing + 1 : n} of ${n} · ${lines(v.code)} lines`;
     codeEl.hidden = S.tab !== 'code'; frame.hidden = S.tab === 'code';
     document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tab === S.tab));
@@ -364,8 +380,8 @@ Quality bar: this should look and feel like a finished product made by a careful
   document.querySelectorAll('[data-size]').forEach((b) => { b.onclick = () => { $('canvas').classList.toggle('phone', b.dataset.size === 'phone'); document.querySelectorAll('[data-size]').forEach((x) => x.setAttribute('aria-pressed', x === b)); }; });
   function pane(p) { $('work').dataset.pane = p; document.querySelectorAll('.switch button').forEach((x) => x.setAttribute('aria-pressed', x.dataset.pane === p)); }
   document.querySelectorAll('.switch button').forEach((b) => { b.onclick = () => pane(b.dataset.pane); });
-  $('reload').onclick = () => { const v = shown(); if (v) frame.srcdoc = wrap(v.code); };
-  $('copy').onclick = () => { const v = shown(); if (v) copyText(v.code, 'Copied index.html'); };
+  $('reload').onclick = () => { if (isApp(S.project)) { if (S.project.up) $('appframe').src = S.project.preview; return; } const v = shown(); if (v) frame.srcdoc = wrap(v.code); };
+  $('copy').onclick = () => { if (isApp(S.project)) { if (S.project.preview) copyText(S.project.preview, 'Copied the preview link'); return; } const v = shown(); if (v) copyText(v.code, 'Copied index.html'); };
 
   // ---------------------------------------------------------------- the transcript
   function resultRow(i) {
@@ -379,13 +395,14 @@ Quality bar: this should look and feel like a finished product made by a careful
   function paintThread(liveTurn) {
     const t = $('thread'); t.textContent = '';
     (S.project ? S.project.versions : []).forEach((v, i) => { const turn = el('div', 'turn'); const you = el('div', 'you', v.say); if (v.att && v.att.length) you.append(el('small', '', `attached: ${v.att.join(', ')}`)); turn.append(you); if (v.logEl) turn.append(v.logEl); if (v.kitEl) turn.append(v.kitEl); turn.append(resultRow(i)); t.appendChild(turn); });
+    if (isApp(S.project)) (S.project.turnEls || []).forEach((turn) => t.appendChild(turn));
     if (liveTurn) t.appendChild(liveTurn);
     t.scrollTop = t.scrollHeight;
   }
   function paintTop() {
-    const p = S.project, inBuild = S.view === 'build', has = inBuild && !!(p && p.versions.length), mine = has && !S.readonly;
+    const p = S.project, inBuild = S.view === 'build', app = isApp(p), has = inBuild && !!(p && (p.versions.length || app)), mine = has && !S.readonly && !app, asked = app ? (p.turnEls || []).length : 0;
     $('pname').hidden = !has; if (has && document.activeElement !== $('pname')) $('pname').value = p.name || 'Untitled'; $('pname').readOnly = S.readonly;
-    $('crumb').textContent = !inBuild ? 'explore' : has ? `${p.versions.length} version${p.versions.length === 1 ? '' : 's'}${p.published ? ' · published' : ''}${S.readonly ? ' · read-only' : ''}` : 'new build';
+    $('crumb').textContent = !inBuild ? 'explore' : app ? `app · ${asked} prompt${asked === 1 ? '' : 's'}` : has ? `${p.versions.length} version${p.versions.length === 1 ? '' : 's'}${p.published ? ' · published' : ''}${S.readonly ? ' · read-only' : ''}` : 'new build';
     $('deploy').hidden = !mine; $('publish').hidden = !mine || !p.id;
     const live = has && p.live && p.live.url; $('live').hidden = !live;
     if (live) { const behind = p.live.version < p.versions.length; $('live').href = p.live.url; $('live').className = behind ? 'chip behind' : 'chip'; $('live').querySelector('span').textContent = p.live.url.replace(/^https:\/\//, ''); $('live').title = behind ? 'The live site is an older version. Deploy to update it.' : 'Live';
@@ -396,7 +413,7 @@ Quality bar: this should look and feel like a finished product made by a careful
     $('go2').disabled = S.busy; $('go1').disabled = S.busy; $('stop').hidden = !S.busy;
     if (!S.busy) $('status').textContent = '⏎ send · / commands · drop or paste files';
   }
-  function paintBuild() { const has = !!(S.project && (S.project.versions.length || S.busy)); $('start').hidden = has; $('work').hidden = !has; paintTop(); paintStage(); paintSessions(); }
+  function paintBuild() { const has = !!(S.project && (S.project.versions.length || S.busy || isApp(S.project))); $('start').hidden = has; $('work').hidden = !has; paintTop(); paintStage(); paintSessions(); }
 
   // ---------------------------------------------------------------- sessions
   function paintSessions() {
@@ -519,9 +536,77 @@ Only name programs you are confident exist and are widely used. Prefer free ones
       paintTop(); paintStage(); paintSessions(); if (!p.versions.length) { $('start').hidden = true; $('work').hidden = false; }
     }
   }
+
+  // ---------------------------------------------------------------- app projects: the agent at work in a sandbox
+  const TOOL = { bash: 'Bash', write_file: 'Write', read_file: 'Read', preview: 'Preview' };
+  const brief = (a) => String(a.command || a.path || '').replace(/\s+/g, ' ').slice(0, 160);
+  // A saved conversation, drawn the way it looked while it happened.
+  function chatEls(chat) {
+    const els = [], byId = {}; let log = null;
+    chat.forEach((m) => {
+      if (m.role === 'user') { const turn = el('div', 'turn'); log = el('ol', 'log'); turn.append(el('div', 'you', String(m.content).replace(/\n\n\(Attached, saved in the uploads folder: [^)]*\)$/, '')), log); els.push(turn); }
+      else if (m.role === 'assistant' && log) { if (m.content) log.appendChild(el('li', 'say', m.content));
+        (m.tool_calls || []).forEach((c) => { let a = {}; try { a = JSON.parse(c.function.arguments); } catch (e) {} const li = tool(el('li', 'done'), TOOL[c.function.name] || c.function.name, brief(a)); log.appendChild(li); byId[c.id] = li; }); }
+      else if (m.role === 'tool' && byId[m.tool_call_id] && /^(exit [1-9]|Nothing answered|The sandbox could not|Your call was cut off|This was interrupted)/.test(m.content || '')) byId[m.tool_call_id].className = 'warn';
+    });
+    return els;
+  }
+  // One request to the agent. Resolves with whether there is more to do; rejects with {code}.
+  async function leg(p, body, log, ui) {
+    let res; try { res = await fetch(`api/apps/${p.id}/turn`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: S.ctl.signal }); }
+    catch (e) { throw { code: S.ctl.signal.aborted ? 'cancelled' : 'upstream_error' }; }
+    if (res.status === 401) { location.reload(); throw { code: 'session_expired' }; }
+    if (!res.ok) throw { code: res.status === 503 ? 'unavailable' : 'upstream_error' };
+    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', got = 0;
+    const fresh = () => { if (ui.closed) { ui.cur = {}; ui.order = []; ui.next = 0; ui.closed = false; } if (ui.mind) { ui.mind.remove(); ui.mind = null; } };
+    try { for (;;) { const r = await reader.read(); if (r.done) break; buf += dec.decode(r.value, { stream: true }); const rows = buf.split('\n'); buf = rows.pop();
+      for (const row of rows) { if (!row.trim()) continue; let m; try { m = JSON.parse(row); } catch (e) { continue; } got++;
+        if (m.note) logLine(log, String(m.note), 'sub');
+        else if (m.r) { if (!ui.mind) ui.mind = logLine(log, '', 'mind'); ui.think = (ui.think + m.r).slice(-600); ui.mind.textContent = ui.think.replace(/\*\*+/g, ' · ').replace(/\s+/g, ' ').slice(-240); }
+        else if (m.t) { fresh(); ui.think = ''; if (!ui.say) ui.say = logLine(log, '', 'say'); ui.say.textContent += m.t; $('thread').scrollTop = $('thread').scrollHeight; }
+        else if (m.calling) { fresh(); ui.say = null; ui.think = ''; const c = m.calling; if (!ui.cur[c.i]) { ui.cur[c.i] = logLine(log, '', 'now'); ui.order.push(c.i); }
+          tool(ui.cur[c.i], TOOL[c.name] || c.name || '…', '', c.name === 'write_file' && c.n > 400 ? `${(c.n / 1000).toFixed(1)}k characters` : ''); }
+        else if (m.call) { const li = ui.cur[ui.order[ui.next++]] || logLine(log, '', 'now'); tool(li, TOOL[m.call.name] || m.call.name, m.call.arg); ui.byId[m.call.id] = li; li.dataset.tool = m.call.name; }
+        else if (m.result) { const li = ui.byId[m.result.id]; ui.closed = true; if (li) { li.className = m.result.ok ? 'done' : 'warn'; if (!m.result.ok) li.appendChild(el('pre', '', String(m.result.tail).slice(-500))); }
+          if (m.preview) { p.preview = m.preview; p.up = true; $('appframe').dataset.url = ''; paintStage(); pane('preview'); } }
+        else if (m.error) throw { code: String(m.error) };
+        else if (m.done) { if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } return !!m.more; } } } }
+    catch (e) { if (e && e.code) throw e; throw { code: S.ctl.signal.aborted ? 'cancelled' : 'upstream_error' }; }
+    // The stream ended without its closing line: the server's time for one request ran out. The work so far is kept.
+    if (!got) throw { code: 'upstream_error' }; return true;
+  }
+  async function agent(text) {
+    text = (text || '').trim(); if (!text || S.busy || S.readonly) return;
+    const att = { images: pend.images.splice(0), files: pend.files.splice(0) }, names = [...att.images, ...att.files].map((a) => a.name); paintChips();
+    if (!S.project) S.project = { id: '', kind: 'app', name: text.slice(0, 40), versions: [], turnEls: [], preview: '', up: false };
+    const p = S.project, turn = el('div', 'turn'), log = el('ol', 'log'), said = el('div', 'you', text); if (names.length) said.append(el('small', '', `attached: ${names.join(', ')}`)); turn.append(said, log);
+    S.busy = true; S.ctl = new AbortController(); S.tab = 'preview'; paintBuild(); paintThread(turn); $('idea').value = ''; $('change').value = '';
+    const began = Date.now(), spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏', ui = { cur: {}, order: [], next: 0, closed: false, byId: {}, say: null, mind: null, think: '' };
+    const tick = setInterval(() => { const ms = Date.now() - began, st = $('status'); st.textContent = ''; st.append(el('b', '', spin[Math.floor(ms / 120) % spin.length]), ` ${label(S.model)} · ${clock(ms)} · esc to stop`); }, 120);
+    try {
+      if (!p.id) { p.id = (await api('apps', 'POST', {})).id; history.replaceState(null, '', `#p/${p.id}`); }
+      let body = { model: S.model, text, images: att.images, files: att.files }, more = true;
+      for (let n = 0; more && n < 14; n++) { more = await leg(p, body, log, ui); body = { model: S.model, more: true }; }
+      logLine(log, more ? `Paused after ${clock(Date.now() - began)}. Say "continue" to go on.` : `Done in ${clock(Date.now() - began)}`, more ? 'warn' : 'done');
+    } catch (e) {
+      const code = e && e.code; Object.values(ui.cur).forEach((li) => { if (li.className === 'now') li.className = 'warn'; });
+      logLine(log, code === 'cancelled' ? 'Stopped' : SORRY[code] || (e && e.message) || 'That did not work. Try again.', code === 'cancelled' ? 'warn' : 'err');
+      if (!p.id) { S.project = null; $('idea').value = text; }
+    }
+    clearInterval(tick); S.busy = false; if (ui.mind) ui.mind.remove();
+    if (S.project === p) { p.turnEls.push(turn); paintBuild(); paintThread(); } loadSessions();
+  }
+  const submit = (text) => ((S.project ? isApp(S.project) : S.mode === 'app' && S.sandbox) ? agent(text) : build(text));
+  const FINE = { page: $('fine').textContent, app: 'An app project gets its own cloud computer: the agent installs packages, writes as many files as it needs, runs the server and fixes what breaks. It takes longer than a page, and its preview sleeps after 20 minutes without use.' };
+  function setMode(mode) { S.mode = mode === 'app' && S.sandbox ? 'app' : 'page'; try { localStorage.setItem('ft-mode', S.mode); } catch (e) {}
+    document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === S.mode)); $('fine').textContent = FINE[S.mode];
+    $('idea').placeholder = S.mode === 'app' ? 'A notes app with a real server that keeps the notes' : 'A habit tracker for three daily habits, with streaks'; }
+  document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
   const bare = (p) => ({ name: p.name, assets: p.assets || {}, versions: p.versions.map((v) => ({ say: v.say, code: v.code, model: v.model, at: v.at })) });
   async function save() {
-    const p = S.project; if (!p || !p.versions.length || S.readonly) return;
+    const p = S.project; if (!p || S.readonly) return;
+    if (isApp(p)) { if (p.id) api(`projects/${p.id}`, 'PUT', { name: p.name }).then(loadSessions, (e) => toast(`Not saved: ${e.message}`)); return; }
+    if (!p.versions.length) return;
     try { const saved = p.id ? await api(`projects/${p.id}`, 'PUT', bare(p)) : await api('projects', 'POST', { ...bare(p), fork_of: p.fork_of || '' });
       p.id = saved.id; p.live = saved.live; p.published = saved.published; history.replaceState(null, '', `#p/${p.id}`); paintTop(); loadSessions(); }
     catch (e) { toast(`Not saved: ${e.message}`); }
@@ -570,6 +655,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   const tabTo = (t) => { S.tab = t; paintStage(); pane('preview'); }, sizeTo = (z) => document.querySelector(`[data-size="${z}"]`).click();
   const commands = () => [
     { k: '/new', d: 'start a new build', run: () => fresh() },
+    ...(S.sandbox ? [{ k: '/page', d: 'new builds are single pages (fast)', run: () => { setMode('page'); toast('New builds: Page'); } }, { k: '/app', d: 'new builds are apps with their own sandbox', run: () => { setMode('app'); toast('New builds: App'); } }] : []),
     ...S.models.map((m) => ({ k: `/model ${m.key.split('-')[0]}`, d: m.label, run: () => { setModel(m.key); toast(`Model: ${m.label}`); } })),
     { k: '/attach', d: 'add files or photos', run: () => $('pick').click() },
     { k: '/deploy', d: 'put the newest version online', run: () => ($('deploy').hidden || $('deploy').disabled ? toast('There is nothing new to deploy.') : $('deploy').click()) },
@@ -595,7 +681,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     openPop([{ k: 'Add files or photos', d: 'pictures the model sees and the build can show; text files it reads', keep: true, run: () => $('pick').click() }, { k: 'Slash commands', d: 'type / to run one', keep: true, run: (bx) => { bx.value = '/'; bx.focus(); typed(bx); } }], box); }; });
   addEventListener('click', (e) => { if (!pop.hidden && !pop.contains(e.target)) closePop(); });
   const send = (form, box) => {
-    form.addEventListener('submit', (e) => { e.preventDefault(); build(box.value); });
+    form.addEventListener('submit', (e) => { e.preventDefault(); submit(box.value); });
     box.addEventListener('input', () => typed(box));
     box.addEventListener('keydown', (e) => {
       if (!pop.hidden && popBox === box) {
@@ -603,7 +689,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
         if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return pick(popAt); }
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return closePop(); }
       }
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (box.value.trim().startsWith('/')) return toast('That is not a command. Type / to see them.'); build(box.value); }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (box.value.trim().startsWith('/')) return toast('That is not a command. Type / to see them.'); submit(box.value); }
     });
   };
   send($('c1'), $('idea')); send($('c2'), $('change'));
@@ -623,12 +709,18 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     S.view = view; $('v-build').hidden = view !== 'build'; $('v-explore').hidden = view !== 'explore'; $('to-explore').setAttribute('aria-current', view === 'explore'); document.body.classList.remove('nav');
     if (view === 'build') paintBuild(); else { paintTop(); listExplore(); }
   }
-  function fresh(quiet) { if (S.busy) { if (S.ctl) S.ctl.abort(); toast('Stopped the build that was running.'); return setTimeout(() => { S.busy = false; fresh(quiet); }, 150); } S.project = null; S.readonly = false; S.viewing = -1; show(''); history.replaceState(null, '', '#'); paintThread(); go('build'); if (!quiet) $('idea').focus(); }
+  function fresh(quiet) { if (S.busy) { if (S.ctl) S.ctl.abort(); toast('Stopped the build that was running.'); return setTimeout(() => { S.busy = false; fresh(quiet); }, 150); } S.project = null; S.readonly = false; S.viewing = -1; show(''); $('appframe').removeAttribute('src'); $('appframe').dataset.url = ''; history.replaceState(null, '', '#'); paintThread(); go('build'); if (!quiet) $('idea').focus(); }
   $('new').onclick = () => fresh(); $('to-explore').onclick = () => go('explore');
   $('menu').onclick = () => document.body.classList.toggle('nav'); $('scrim').onclick = () => document.body.classList.remove('nav');
   async function open(id, readonly) {
     if (S.busy) { go('build'); return toast('A build is running. Stop it (esc) before opening another session.'); }
-    try { const p = await api(`projects/${id}`); S.project = p; S.readonly = !!readonly; S.viewing = -1; S.tab = 'preview'; show(latest().code); history.replaceState(null, '', readonly ? '#' : `#p/${p.id}`); go('build'); paintThread(); pane('preview'); }
+    try { const p = await api(`projects/${id}`);
+      if (isApp(p)) { S.project = { ...p, turnEls: chatEls(p.chat || []), up: false, waking: !!p.serve }; S.readonly = false; S.viewing = -1; S.tab = 'preview'; show(''); $('appframe').dataset.url = ''; history.replaceState(null, '', `#p/${p.id}`); go('build'); paintThread();
+        // Its sandbox may be asleep: wake it and bring the app's server back before showing the preview.
+        if (p.serve) api(`apps/${p.id}/wake`, 'POST', {}).then((r) => { const now = S.project; if (!now || now.id !== p.id) return; now.waking = false; now.preview = r.preview || now.preview; now.up = !!r.up; paintStage(); if (!r.up) toast('The app did not start again. Ask the agent to start it.'); },
+          (e) => { if (S.project && S.project.id === p.id) { S.project.waking = false; paintStage(); } toast(e.message); });
+        return; }
+      S.project = p; S.readonly = !!readonly; S.viewing = -1; S.tab = 'preview'; show(latest().code); history.replaceState(null, '', readonly ? '#' : `#p/${p.id}`); go('build'); paintThread(); pane('preview'); }
     catch (e) { toast(e.message); }
   }
   async function listExplore() {
@@ -646,8 +738,8 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   IDEAS.forEach((text) => { const b = el('button', '', text); b.type = 'button'; b.onclick = () => { $('idea').value = text; $('idea').focus(); }; $('ideas').appendChild(b); });
   function setModel(key) { S.model = key; try { localStorage.setItem('ft-model', key); } catch (e) {} [$('model1'), $('model2')].forEach((s) => { s.value = key; }); hello(); }
   function hello() { const h = $('hello'); h.textContent = ''; h.append(el('b', '', 'fork&tell'), ' · ', el('em', '', label(S.model)), ` · ${S.sessions.length} session${S.sessions.length === 1 ? '' : 's'}\nDescribe an app. The agent plans it, writes it, runs it, and fixes what breaks.`); }
-  api('models').then(async ({ models, deploy, storage }) => {
-    S.models = models; S.canDeploy = deploy; $('notice').hidden = storage !== 'temporary';
+  api('models').then(async ({ models, deploy, storage, sandbox }) => {
+    S.models = models; S.canDeploy = deploy; S.sandbox = !!sandbox; $('mode').hidden = !S.sandbox; let mode = 'page'; try { mode = localStorage.getItem('ft-mode') || 'page'; } catch (e) {} setMode(mode); $('notice').hidden = storage !== 'temporary';
     [$('model1'), $('model2')].forEach((s) => { models.forEach((m) => { const o = el('option', '', m.label); o.value = m.key; s.appendChild(o); }); s.onchange = () => setModel(s.value); });
     let kept = ''; try { kept = localStorage.getItem('ft-model') || ''; } catch (e) {}
     setModel(models.some((m) => m.key === kept) ? kept : models[0].key);

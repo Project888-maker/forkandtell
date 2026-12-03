@@ -373,3 +373,80 @@ def test_attached_pictures_are_kept_with_the_project_and_put_into_the_live_site(
     for bad in ({"../x": PIXEL}, {"logo.png": "https://example.com/x.png"}, {f"a{i}.png": PIXEL for i in range(7)}, [PIXEL]):
         assert signed_in.put(f"/api/projects/{made['id']}", json={"assets": bad}).status_code == 400
     assert ft.with_assets("asset:a.png asset:a.png.x", {"a.png": "A", "a.png.x": "B"}) == "A B"
+
+
+# ---------------------------------------------------------------- app projects: the agent and its sandbox
+
+def _scripted(*answers):
+    """A stand-in model: each call gives the next answer, a list of ("t", text) and ("tool", name, args)."""
+    seen, left = [], list(answers)
+
+    async def deltas(model, messages):
+        seen.append(messages)
+        for n, part in enumerate(left.pop(0)):
+            if part[0] == "t":
+                yield ("t", part[1])
+            else:
+                yield ("tool", n, f"call{len(seen)}{n}", part[1], json.dumps(part[2])[:5])
+                yield ("tool", n, "", "", json.dumps(part[2])[5:])
+        yield ("end", "stop")
+
+    return seen, deltas
+
+
+def test_app_projects_need_a_sandbox_and_a_session(client, signed_in, monkeypatch):
+    monkeypatch.setenv("SANDBOX", "off")
+    assert signed_in.get("/api/models").json()["sandbox"] is False
+    assert signed_in.post("/api/apps").status_code == 503
+    monkeypatch.setenv("SANDBOX", "local")
+    assert signed_in.get("/api/models").json()["sandbox"] is True
+    signed_in.post("/logout")
+    assert client.post("/api/apps").status_code == 401
+    assert client.post("/api/apps/abcdefabcdef/turn", json={}).status_code == 401
+
+
+def test_the_agent_writes_runs_and_reports_in_its_sandbox(signed_in, monkeypatch, tmp_path):
+    monkeypatch.setenv("SANDBOX", "local")
+    seen, deltas = _scripted(
+        [("t", "Writing it."), ("tool", "write_file", {"path": "site/hello.txt", "content": "hi there\n"}),
+         ("tool", "write_file", {"path": "../outside.txt", "content": "no"})],
+        [("tool", "bash", {"command": "cat site/hello.txt uploads/menu.csv && exit 3"})],
+        [("t", "Done: one file.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    assert made["kind"] == "app" and made["sandbox"] == f"ft-{made['id']}"
+    events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={
+        "model": "fable-5.2", "text": "Say hi", "files": [{"name": "menu.csv", "text": "tea,2\n"}]}))
+    assert "".join(e.get("t", "") for e in events) == "Writing it.Done: one file."
+    calls = [e["call"] for e in events if "call" in e]
+    assert [(c["name"], c["arg"]) for c in calls] == [("write_file", "site/hello.txt"), ("write_file", "../outside.txt"),
+                                                      ("bash", "cat site/hello.txt uploads/menu.csv && exit 3")]
+    results = [e["result"] for e in events if "result" in e]
+    assert [r["ok"] for r in results] == [True, False, False]          # a path outside the folder is refused; exit 3 is a failure
+    assert "hi there" in results[2]["tail"] and "tea,2" in results[2]["tail"] and "exit 3" in results[2]["tail"]
+    assert events[-1] == {"done": True, "more": False, "preview": ""}
+    folder = tmp_path / "sandboxes" / made["sandbox"]
+    assert (folder / "site" / "hello.txt").read_text() == "hi there\n" and not (tmp_path / "sandboxes" / "outside.txt").exists()
+    # the model saw the system prompt, the request with its attachment, and then each result
+    assert seen[0][0]["role"] == "system" and "uploads/menu.csv" in seen[0][1]["content"]
+    assert [m["role"] for m in seen[2][1:]] == ["user", "assistant", "tool", "tool", "assistant", "tool"]
+    kept = signed_in.get(f"/api/projects/{made['id']}").json()
+    assert kept["name"] == "Say hi" and len(kept["chat"]) == 7 and "_uploads" not in kept
+    listed = signed_in.get("/api/projects").json()["projects"][0]
+    assert listed["kind"] == "app" and listed["versions"] == 1 and listed["first"].startswith("Say hi")
+    assert signed_in.delete(f"/api/projects/{made['id']}").status_code == 200 and not folder.exists()
+
+
+def test_a_cut_off_request_is_mended_before_the_next_one(signed_in, monkeypatch):
+    monkeypatch.setenv("SANDBOX", "local")
+    made = signed_in.post("/api/apps").json()
+    project = ft.load_project(made["id"])
+    project["chat"] = [{"role": "user", "content": "go"}, {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "a1", "type": "function", "function": {"name": "bash", "arguments": "{\"command\": \"ls\"}"}}]}]
+    ft._save(project)
+    seen, deltas = _scripted([("t", "Carrying on.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "more": True}))
+    assert events[-1]["done"] and seen[0][-1] == {"role": "tool", "tool_call_id": "a1", "content": "This was interrupted before it ran."}
+    assert signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "nope", "text": "x"}).status_code == 400
+    assert signed_in.post("/api/apps/abcdefabcdef/turn", json={"model": "fable-5.2", "text": "x"}).status_code == 404

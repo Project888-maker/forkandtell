@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sign in · Fork & Tell</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%238fb4ff%22/%3E%3Cg transform=%22translate(4.2 4.6) scale(.72)%22 fill=%22none%22 stroke=%22%230b0c0e%22 stroke-width=%222.6%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M9 21.5v-11%22/%3E%3Cpath d=%22M9 17.5c0-4.5 11-2 12.5-6%22/%3E%3Ccircle cx=%229%22 cy=%227.5%22 r=%222.8%22/%3E%3Ccircle cx=%229%22 cy=%2224.5%22 r=%222.8%22 fill=%22%230b0c0e%22/%3E%3Crect x=%2215.5%22 y=%223.5%22 width=%2213%22 height=%228%22 rx=%222.5%22 fill=%22%230b0c0e%22 stroke-width=%221.6%22/%3E%3C/g%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap">
 <style>
 :root { --bg: #f6f7f9; --panel: #fff; --line: #e2e5ea; --ink: #10141a; --dim: #5d6673; --accent: #2f5bea; --on-accent: #fff; --err: #b42318 }
@@ -11,7 +12,7 @@
 * { box-sizing: border-box }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--bg); color: var(--ink); font: 400 14px/1.5 "Geist", system-ui, sans-serif }
 form { width: min(360px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 28px; display: grid; gap: 16px }
-.mark { font-weight: 600; font-size: 15px; letter-spacing: -.01em } .mark span { color: var(--accent) }
+.mark { font-weight: 600; font-size: 15px; letter-spacing: -.01em; display: flex; align-items: center; gap: 8px } .mark .logo { width: 20px; height: 20px; color: var(--accent) }
 h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.02em }
 p { margin: 0; color: var(--dim) }
 label { display: grid; gap: 6px; font-weight: 500; font-size: 13px }
@@ -24,7 +25,7 @@ button:disabled { opacity: .6; cursor: default }
 </head>
 <body>
 <form id="form">
-  <div class="mark">Fork<span>&amp;</span>Tell</div>
+  <div class="mark"><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21.5v-11"/><path d="M9 17.5c0-4.5 11-2 12.5-6"/><circle cx="9" cy="7.5" r="2.8"/><circle cx="9" cy="24.5" r="2.8" fill="currentColor"/><rect x="15.5" y="3.5" width="13" height="8" rx="2.5" fill="currentColor" stroke-width="1.6"/></svg>fork&amp;tell</div>
   <div><h1>Sign in</h1><p>This workspace is private.</p></div>
   <label for="password">Password<input id="password" type="password" autocomplete="current-password" required autofocus></label>
   <button id="go">Sign in</button>

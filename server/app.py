@@ -6,6 +6,9 @@ GET  /api/models          the models people can pick, by name
 POST /api/write           one piece of writing by the chosen model, streamed as it is written
 GET/POST /api/projects    the saved builds; GET/PUT/DELETE /api/projects/{id} for one
 POST /api/projects/{id}/deploy   put the newest version online as its own website (Vercel)
+POST /api/apps            start an app project: one with its own sandbox (see sandbox.py)
+POST /api/apps/{id}/turn  the agent works on it: it runs commands and writes files there, streamed
+POST /api/apps/{id}/wake  wake the sandbox and bring the app's preview back up
 GET  /api/explore         the builds that were published to Explore
 
 It runs as a service on a server (projects kept in files under DATA_DIR) or on
@@ -27,6 +30,7 @@ import logging
 import os
 import re
 import secrets
+import shlex
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -36,6 +40,8 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool as _io
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+
+from server import sandbox
 
 load_dotenv()
 logger = logging.getLogger("forkandtell")
@@ -77,7 +83,9 @@ STAND_INS: dict[str, tuple[str, str]] = {}
 _LIBS = "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com"
 CSP = (f"default-src 'self'; script-src 'self' 'unsafe-inline' {_LIBS} https://cdn.tailwindcss.com; "
        f"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com {_LIBS}; font-src https://fonts.gstatic.com {_LIBS} data:; "
-       "img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; "
+       "img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self'; "
+       # an app project's preview is its sandbox's own address, shown in a frame
+       f"frame-src 'self' https: http://127.0.0.1:{sandbox.PORT}; "
        "base-uri 'self'; form-action 'self'")
 
 _running = 0
@@ -210,7 +218,7 @@ async def models(request: Request):
     if not _signed_in(request):
         return _refused()
     return {"models": [{"key": key, "label": label, "vision": key not in NO_VISION} for key, label, _ in MODELS],
-            "deploy": bool(os.getenv("VERCEL_TOKEN", "").strip()), "storage": storage()}
+            "deploy": bool(os.getenv("VERCEL_TOKEN", "").strip()), "storage": storage(), "sandbox": bool(sandbox.kind())}
 
 
 # ---------------------------------------------------------------- writing
@@ -445,6 +453,11 @@ def _clean_versions(given) -> list[dict] | None:
 
 def _summary(project: dict) -> dict:
     versions = project.get("versions") or []
+    if project.get("kind") == "app":
+        asked = [m["content"] for m in project.get("chat") or [] if m.get("role") == "user" and isinstance(m.get("content"), str)]
+        return {"id": project["id"], "kind": "app", "name": project.get("name") or "Untitled", "updated": project.get("updated", 0),
+                "versions": len(asked), "model": _LABELS.get(project.get("model") or "", ""), "first": (asked[0] if asked else "")[:200],
+                "published": False, "live": "", "fork_of": ""}
     return {"id": project["id"], "name": project.get("name") or "Untitled", "updated": project.get("updated", 0),
             "versions": len(versions), "model": _LABELS.get(versions[-1]["model"], "") if versions else "",
             "first": versions[0]["say"][:200] if versions else "", "published": bool(project.get("published")),
@@ -530,8 +543,14 @@ async def update_project(project_id: str, request: Request):
 async def delete_project(project_id: str, request: Request):
     if not _signed_in(request):
         return _refused()
+    project = await _io(load_project, project_id)
     if not await _io(delete_stored, project_id):
         return JSONResponse({"error": "not found"}, status_code=404)
+    if project and project.get("kind") == "app":  # its sandbox goes with it
+        try:
+            await sandbox.destroy(project["sandbox"], request.headers, _data())
+        except Exception as exc:
+            logger.warning("the sandbox of %s could not be removed: %s", project_id, str(exc)[:200])
     return {"ok": True}
 
 
@@ -540,6 +559,357 @@ async def explore(request: Request):
     if not _signed_in(request):
         return _refused()
     return {"projects": [_summary(p) for p in await _io(_all_projects) if p.get("published")]}
+
+
+# ---------------------------------------------------------------- app projects: an agent with a sandbox
+
+AGENT_SECONDS = 200        # one request works this long, then the page asks it to carry on
+AGENT_ROUNDS = 60          # the most model answers in one request
+MAX_UPLOAD_CHARS = 120_000
+_UPLOAD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,60}$")
+
+AGENT = f"""You are the coding agent inside Fork & Tell, a tool where people build software by describing it.
+You work in a Linux sandbox that belongs to this project. Your working folder is the project folder; it starts empty and it is kept between sessions. You have internet access, Node.js with npm, and Python.
+
+Tools:
+- bash: run a shell command in the project folder and see its output. A command must end on its own: never start a server or a watcher with bash, and always pass the flags that stop a tool from asking questions (--yes, -y).
+- write_file: create or replace one file with its whole content. Write real, complete files; several small files beat one huge one, and no file should pass about 400 lines.
+- read_file: read a file.
+- preview: start the app's server in the background and get the address the person sees it at. The server must listen on port {sandbox.PORT} on 0.0.0.0. Calling it again restarts it with the new command.
+
+How to work:
+- Say in one short sentence what you are about to do, then do it with tools. Keep going until the app runs; do not stop to ask permission.
+- Use real tooling when it makes the result better: a framework, a component library, a database file, an API route. Install what you need. For a simple site, plain files served with `npx --yes serve -l {sandbox.PORT} .` are fine. With Vite, serve with `npm run dev -- --host 0.0.0.0 --port {sandbox.PORT}` and set server.allowedHosts to true in vite.config. With Next.js use `npx next dev -H 0.0.0.0 -p {sandbox.PORT}`.
+- After preview says the app is up, check it with bash (`curl -s -o /dev/null -w "%{{http_code}}" localhost:{sandbox.PORT}`), read the errors if there are any, and fix them.
+- Files the person attached are in the uploads folder.
+- When a command fails, read the output and fix the cause. Do not repeat a failing command unchanged.
+
+Quality bar: this should look and feel like a finished product made by a careful designer, not a demo. Pick a typeface pairing, a neutral scale and one accent before writing markup; use real icons, never emoji as decoration; clear type scale, consistent spacing, hover, focus and pressed states; realistic sample content, never lorem ipsum or an empty shell. It must work on a phone and on a wide screen.
+
+When the work is done, end with two to four plain sentences: what you built and how to use it. No headings, no lists."""
+
+TOOLS = [{"type": "function", "function": {"name": name, "description": does, "parameters": {
+    "type": "object", "properties": {k: {"type": "string", "description": v} for k, v in fields.items()}, "required": list(fields)}}}
+    for name, does, fields in (
+        ("bash", "Run a shell command in the project folder. It must end on its own within two minutes.", {"command": "The command."}),
+        ("write_file", "Create or replace a file with its whole content.", {"path": "Path inside the project folder.", "content": "The whole file."}),
+        ("read_file", "Read a file.", {"path": "Path inside the project folder."}),
+        ("preview", f"Start (or restart) the app's server in the background. It must listen on port {sandbox.PORT}.", {"command": "The command that starts the server."}),
+    )]
+
+
+async def _agent_deltas(model: str, messages: list[dict]):
+    """One model answer that may call tools: ("r", text), ("t", text), ("tool", index, id, name, piece of arguments), ("end", reason)."""
+    base = (os.getenv("ANYMODEL_BASE_URL", "").strip() or "https://anymodel.org/v1").rstrip("/")
+    payload = {"model": model, "stream": True, "max_tokens": 16000, "reasoning_effort": "low", "messages": messages, "tools": TOOLS}
+    headers = {"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(240, connect=15)) as client:
+        async with client.stream("POST", f"{base}/chat/completions", headers=headers, json=payload) as response:
+            if response.status_code in (404, 503):
+                raise _Unavailable(model)
+            if response.status_code != 200:
+                raise RuntimeError(f"HTTP {response.status_code}: {(await response.aread())[:300]!r}")
+            got, finish = False, ""
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    choice = (json.loads(data).get("choices") or [{}])[0]
+                except ValueError:
+                    continue
+                delta = choice.get("delta") or {}
+                thought = delta.get("reasoning_content") or delta.get("reasoning")
+                if isinstance(thought, str) and thought:
+                    yield ("r", thought)
+                if delta.get("content"):
+                    got = True
+                    yield ("t", delta["content"])
+                for call in delta.get("tool_calls") or []:
+                    got = True
+                    fn = call.get("function") or {}
+                    yield ("tool", int(call.get("index") or 0), call.get("id") or "", fn.get("name") or "", fn.get("arguments") or "")
+                finish = choice.get("finish_reason") or finish
+            if not got:
+                raise _Empty(model)
+            yield ("end", finish)
+
+
+def _mended(chat: list[dict]) -> list[dict]:
+    """The conversation as it is sent to a model: everything but the last stretch has its long outputs
+    and file contents shortened, so a long project still fits."""
+    out, recent = [], max(0, len(chat) - 16)
+    for at, message in enumerate(chat):
+        message = dict(message)
+        old = at < recent
+        if message["role"] == "tool" and old and len(message.get("content") or "") > 600:
+            message["content"] = message["content"][:300] + "\n… shortened …\n" + message["content"][-200:]
+        if message["role"] == "assistant" and message.get("tool_calls"):
+            calls = []
+            for call in message["tool_calls"]:
+                fn = dict(call["function"])
+                if old and len(fn["arguments"]) > 800:
+                    try:
+                        args = json.loads(fn["arguments"])
+                        if isinstance(args.get("content"), str):
+                            args["content"] = f"({len(args['content'])} characters, written to the file; read it if you need it)"
+                        fn["arguments"] = json.dumps(args)
+                    except ValueError:
+                        pass
+                calls.append({**call, "function": fn})
+            message["tool_calls"] = calls
+        out.append(message)
+    return out
+
+
+def _unanswered(chat: list[dict]) -> None:
+    """A request that was cut off can leave tool calls with no result, which a model refuses to read.
+    Each gets one, in place, saying it was interrupted."""
+    for at in range(len(chat) - 1, -1, -1):
+        message = chat[at]
+        if message["role"] == "assistant" and message.get("tool_calls"):
+            have = {m.get("tool_call_id") for m in chat[at + 1:] if m["role"] == "tool"}
+            chat.extend({"role": "tool", "tool_call_id": c["id"], "content": "This was interrupted before it ran."}
+                        for c in message["tool_calls"] if c["id"] not in have)
+            return
+        if message["role"] == "user":
+            return
+
+
+def _inside(path) -> str | None:
+    """A path the agent may write: inside the project folder."""
+    if not isinstance(path, str) or not path.strip() or len(path) > 300:
+        return None
+    path = path.strip().removeprefix("/vercel/sandbox/").removeprefix("./")
+    return None if path.startswith(("/", "~")) or ".." in path.split("/") else path
+
+
+async def _do(box, project: dict, name: str, args: dict) -> tuple[bool, str]:
+    """Carry out one tool call. Returns (did it work, what the model is told)."""
+    if name == "bash":
+        command = args.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return False, "bash needs a command."
+        code, out = await box.run(command, timeout=120)
+        return code == 0, f"exit {code}\n{sandbox.clip(out)}"
+    if name in ("write_file", "read_file"):
+        path = _inside(args.get("path"))
+        if not path:
+            return False, "Use a path inside the project folder."
+        if name == "read_file":
+            code, out = await box.run(f"head -c 60000 -- {shlex.quote(path)}", timeout=30)
+            return code == 0, out if code == 0 else f"exit {code}\n{out[:500]}"
+        content = args.get("content")
+        if not isinstance(content, str):
+            return False, "write_file needs the content."
+        code, out = await box.write(path, content.encode())
+        return code == 0, f"Wrote {path} ({len(content.splitlines())} lines)." if code == 0 else f"exit {code}\n{out[:500]}"
+    if name == "preview":
+        command = args.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return False, "preview needs the command that starts the server."
+        up, log = await box.serve(command)
+        project["serve"], project["preview"] = command, box.address
+        if up:
+            return True, f"The app is up on port {sandbox.PORT}. The person sees it at {box.address}\nServer log:\n{log}"
+        return False, f"Nothing answered on port {sandbox.PORT} after 40 seconds. Server log:\n{log}"
+    return False, f"There is no tool called {name}."
+
+
+def _short(name: str, args: dict) -> str:
+    """What a call is, in a few words, for the transcript."""
+    if name in ("bash", "preview"):
+        return re.sub(r"\s+", " ", str(args.get("command") or ""))[:160]
+    return str(args.get("path") or "")[:120]
+
+
+async def _agent(project: dict, served: str, headers):
+    """The agent's work on one request, as lines of JSON for the page."""
+    global _running
+    _running += 1
+    began, chat = time.time(), project["chat"]
+    try:
+        yield _line(note="Waking the sandbox")
+        try:
+            box = await sandbox.open_sandbox(project["sandbox"], headers, _data())
+            for upload in project.pop("_uploads", []):
+                await box.write(f"uploads/{upload[0]}", upload[1])
+        except Exception as exc:
+            logger.error("the sandbox of %s could not be opened: %s", project["id"], str(exc)[:400])
+            yield _line(error="sandbox")
+            return
+        pictures = project.pop("_pictures", [])
+        for round_no in range(AGENT_ROUNDS):
+            if time.time() - began > AGENT_SECONDS:
+                yield _line(done=True, more=True)
+                return
+            messages = [{"role": "system", "content": AGENT}] + _mended(chat)
+            if pictures and messages[-1]["role"] == "user":  # the pictures attached to this prompt, shown once
+                messages[-1] = {"role": "user", "content": [{"type": "text", "text": messages[-1]["content"]}] + [
+                    {"type": "image_url", "image_url": {"url": url}} for url in pictures]}
+            text, calls, finish = "", {}, ""
+            for again in (False, True):
+                try:
+                    async for event in _agent_deltas(served, messages):
+                        if event[0] == "t":
+                            text += event[1]
+                            yield _line(t=event[1])
+                        elif event[0] == "r":
+                            yield _line(r=event[1])
+                        elif event[0] == "tool":
+                            _, index, call_id, name, piece = event
+                            call = calls.setdefault(index, {"id": "", "name": "", "args": "", "told": 0})
+                            call["id"], call["name"] = call_id or call["id"], name or call["name"]
+                            call["args"] += piece
+                            if not call["told"] or len(call["args"]) - call["told"] > 1500:  # so a long file shows it is being written
+                                call["told"] = len(call["args"]) or 1
+                                yield _line(calling={"i": index, "name": call["name"], "n": len(call["args"])})
+                        else:
+                            finish = event[1]
+                    break
+                except _Unavailable:
+                    yield _line(error="unavailable")
+                    return
+                except Exception as exc:
+                    logger.warning("the agent's model call failed (%s): %s", served, str(exc)[:300])
+                    if text or calls or again:
+                        yield _line(error="empty" if isinstance(exc, _Empty) else "upstream_error")
+                        return
+                    yield _line(note="The model did not answer. Asking once more.")
+            pictures = []
+            ordered = [calls[i] for i in sorted(calls)]
+            for n, call in enumerate(ordered):
+                call["id"] = call["id"] or f"call_{round_no}_{n}"
+            message = {"role": "assistant", "content": text or None}
+            if ordered:
+                message["tool_calls"] = [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in ordered]
+            chat.append(message)
+            if not ordered:
+                project["updated"] = int(time.time())
+                await _io(_save, project)
+                yield _line(done=True, more=False, preview=project.get("preview") or "")
+                return
+            for call in ordered:
+                try:
+                    args = json.loads(call["args"] or "{}")
+                    if not isinstance(args, dict):
+                        raise ValueError
+                except ValueError:
+                    args = None
+                yield _line(call={"id": call["id"], "name": call["name"], "arg": _short(call["name"], args or {})})
+                if args is None:
+                    ok, result = False, ("Your call was cut off before it was complete, so nothing was done. "
+                                         "Send it again; if it was a long file, split it into smaller files." if finish == "length"
+                                         else "The arguments were not valid JSON, so nothing was done.")
+                else:
+                    try:
+                        ok, result = await _do(box, project, call["name"], args)
+                    except Exception as exc:
+                        logger.warning("tool %s failed in %s: %s", call["name"], project["id"], str(exc)[:300])
+                        ok, result = False, f"The sandbox could not do that: {str(exc)[:300]}"
+                chat.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                yield _line(result={"id": call["id"], "ok": ok, "tail": result[-700:]},
+                            **({"preview": project["preview"]} if call["name"] == "preview" and ok else {}))
+            project["updated"] = int(time.time())
+            await _io(_save, project)
+        yield _line(done=True, more=True)
+    finally:
+        _running -= 1
+
+
+def _app(project_id: str) -> dict | None:
+    project = load_project(project_id)
+    return project if project and project.get("kind") == "app" else None
+
+
+@app.post("/api/apps")
+async def create_app(request: Request):
+    if not _signed_in(request):
+        return _refused()
+    if not sandbox.kind():
+        return JSONResponse({"error": "App projects are not set up on this server."}, status_code=503)
+    project_id = secrets.token_hex(6)
+    project = {"id": project_id, "kind": "app", "name": "Untitled", "created": int(time.time()), "updated": int(time.time()),
+               "sandbox": f"ft-{project_id}", "chat": [], "serve": "", "preview": "", "model": "", "versions": [],
+               "published": False, "live": None}
+    return await _io(_save, project)
+
+
+@app.post("/api/apps/{project_id}/turn")
+async def app_turn(project_id: str, request: Request):
+    if not _signed_in(request):
+        return _refused()
+    project = await _io(_app, project_id)
+    if not project:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    key = str(body.get("model"))
+    served = {k: model for k, _, model in MODELS}.get(key)
+    carry_on = bool(body.get("more"))
+    text = body.get("text")
+    if not served or (not carry_on and (not isinstance(text, str) or not text.strip() or len(text) > 20_000)):
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    if not _key():
+        return JSONResponse({"error": "unavailable"}, status_code=503)
+    ndjson = {"media_type": "application/x-ndjson", "headers": {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}}
+    if _running >= 3:
+        return StreamingResponse(iter([_line(error="busy")]), **ndjson)
+    chat = project["chat"]
+    _unanswered(chat)
+    if not carry_on:
+        if not _within(_writes, 3600, _int_env("BUILDS_PER_HOUR", 40)):
+            return StreamingResponse(iter([_line(error="limit")]), **ndjson)
+        uploads, pictures, names = [], [], []
+        for item in (body.get("files") or [])[:8]:
+            name, data = (item.get("name"), item.get("text")) if isinstance(item, dict) else (None, None)
+            if isinstance(name, str) and _UPLOAD.match(name) and isinstance(data, str) and len(data) <= MAX_UPLOAD_CHARS:
+                uploads.append((name, data.encode()))
+                names.append(name)
+        for item in (body.get("images") or [])[:MAX_IMAGES]:
+            name, url = (item.get("name"), item.get("url")) if isinstance(item, dict) else (None, None)
+            if isinstance(name, str) and _ASSET_NAME.match(name) and isinstance(url, str) and len(url) <= MAX_IMAGE_CHARS and _IMAGE.match(url):
+                uploads.append((name, base64.b64decode(url.split(",", 1)[1])))
+                names.append(name)
+                if key not in NO_VISION:
+                    pictures.append(url)
+        said = text.strip()
+        if names:
+            said += "\n\n(Attached, saved in the uploads folder: " + ", ".join(f"uploads/{n}" for n in names) + ")"
+        if not chat:
+            project["name"] = re.sub(r"\s+", " ", text).strip()[:40] or "Untitled"
+        chat.append({"role": "user", "content": said})
+        project["_uploads"], project["_pictures"] = uploads, pictures
+    project["model"] = key
+    return StreamingResponse(_agent(project, served, request.headers), **ndjson)
+
+
+@app.post("/api/apps/{project_id}/wake")
+async def app_wake(project_id: str, request: Request):
+    """Opening an app project: wake its sandbox and, if its server stopped with it, start it again."""
+    if not _signed_in(request):
+        return _refused()
+    project = await _io(_app, project_id)
+    if not project:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not project.get("serve"):
+        return {"preview": "", "up": False}
+    try:
+        box = await sandbox.open_sandbox(project["sandbox"], request.headers, _data())
+        up = await box.up() or (await box.serve(project["serve"]))[0]
+    except Exception as exc:
+        logger.error("the sandbox of %s could not be woken: %s", project_id, str(exc)[:400])
+        return JSONResponse({"error": "The sandbox could not be started. The reason is in the server log."}, status_code=502)
+    if box.address and box.address != project.get("preview"):
+        project["preview"] = box.address
+        await _io(_save, project)
+    return {"preview": box.address, "up": up}
 
 
 # ---------------------------------------------------------------- deploy
