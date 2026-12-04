@@ -104,7 +104,7 @@ select { height: 28px; border-radius: 6px; border: 1px solid var(--line); backgr
 .turn { display: grid; gap: 10px }
 .you { background: var(--user); border-radius: 8px; padding: 9px 12px 9px 28px; position: relative; white-space: pre-wrap; overflow-wrap: anywhere }
 .you::before { content: "›"; position: absolute; left: 12px; color: var(--faint) }
-.log { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px }
+.log { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px }
 .log li { position: relative; padding-left: 20px; color: var(--dim); overflow-wrap: anywhere }
 .log li::before { content: "●"; position: absolute; left: 2px; top: 0; font-size: 10px; line-height: 2.1; color: var(--faint) }
 .log li.done { color: var(--ink) } .log li.done::before { color: var(--ok) }
@@ -115,8 +115,11 @@ select { height: 28px; border-radius: 6px; border: 1px solid var(--line); backgr
 .log li.sub::before, .log li.fn::before, .log li.mind::before { content: "⎿"; left: 20px; font-size: 12px; line-height: 1.7; color: var(--faint); animation: none }
 .log li.sub + li.sub::before, .log li.fn + li.fn::before { content: "" }
 .log li.fn { color: var(--faint) } .log li.mind { color: var(--faint); font-style: italic }
-.log li.say { padding-left: 0; color: var(--ink); white-space: pre-wrap; margin: 4px 0 } .log li.say::before { content: none }
+.log li.say { min-width: 0; padding-left: 0; color: var(--ink); white-space: pre-wrap; margin: 4px 0 } .log li.say::before { content: none }
 .log li pre { margin: 3px 0 2px; padding: 7px 9px; border-radius: 6px; background: var(--raise); color: var(--dim); font: 400 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow: auto }
+.shots { margin: 2px 0 4px 20px; border: 1px solid var(--line); border-radius: 8px } .shots summary { padding: 6px 10px; cursor: pointer; color: var(--dim); font-size: 12.5px }
+.shots { max-width: calc(100% - 20px); overflow: hidden } .shots div { display: grid; grid-template-columns: minmax(0, 3.3fr) minmax(0, 1fr); gap: 10px; padding: 0 10px 10px; align-items: start }
+.shots img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff }
 .mode { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; width: max-content }
 .mode button { height: 26px; padding: 0 11px; border-radius: 6px; font: 500 12px/1 var(--mono); color: var(--faint) } .mode button:hover { color: var(--ink) } .mode button[aria-pressed="true"] { background: var(--raise); color: var(--ink) }
 .tabs a { align-self: center; padding: 0 10px; font: 500 12px/1 var(--mono); color: var(--faint); text-decoration: none } .tabs a:hover { color: var(--ink) }
@@ -554,16 +557,22 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   }
 
   // ---------------------------------------------------------------- app projects: the agent at work in a sandbox
-  const TOOL = { bash: 'Bash', write_file: 'Write', edit_file: 'Edit', read_file: 'Read', preview: 'Preview' };
+  const TOOL = { bash: 'Bash', write_file: 'Write', edit_file: 'Edit', read_file: 'Read', preview: 'Preview', verify: 'Verify' };
+  // What verify saw: the two pictures, folded away under the step that took them.
+  function shotsEl(pics) { const d = el('details', 'shots'), row = el('div'); d.append(el('summary', '', 'What it saw: desktop and phone'));
+    ['desktop', 'phone'].forEach((n) => { if (!pics[n]) return; const im = el('img'); im.src = pics[n]; im.alt = `The app at ${n} size`; im.loading = 'lazy'; row.appendChild(im); }); d.appendChild(row); return d; }
   const brief = (a) => String(a.command || a.path || '').replace(/\s+/g, ' ').slice(0, 160);
+  const picsOf = (m) => { const u = (Array.isArray(m.content) ? m.content : []).filter((c) => c.type === 'image_url').map((c) => c.image_url.url); return { desktop: u[0], phone: u[1] }; };
   // A saved conversation, drawn the way it looked while it happened.
   function chatEls(chat) {
     const els = [], byId = {}; let log = null;
     chat.forEach((m) => {
-      if (m.role === 'user') { const turn = el('div', 'turn'); log = el('ol', 'log'); turn.append(el('div', 'you', String(m.content).replace(/\n\n\(Attached, saved in the uploads folder: [^)]*\)$/, '')), log); els.push(turn); }
+      if (m.role === 'user' && m.ft === 'shots') { if (log) { const li = el('li', 'say'); li.appendChild(shotsEl(picsOf(m))); log.appendChild(li); } }
+      else if (m.role === 'user' && (m.ft === 'note' || typeof m.content === 'string' && m.content.startsWith('(A note from the tool'))) { /* the tool's own reminders are not part of the transcript */ }
+      else if (m.role === 'user') { const turn = el('div', 'turn'); log = el('ol', 'log'); turn.append(el('div', 'you', String(m.content).replace(/\n\n\(Attached, saved in the uploads folder: [^)]*\)$/, '')), log); els.push(turn); }
       else if (m.role === 'assistant' && log) { if (m.content) log.appendChild(el('li', 'say', m.content));
         (m.tool_calls || []).forEach((c) => { let a = {}; try { a = JSON.parse(c.function.arguments); } catch (e) {} const li = tool(el('li', 'done'), TOOL[c.function.name] || c.function.name, brief(a)); log.appendChild(li); byId[c.id] = li; }); }
-      else if (m.role === 'tool' && byId[m.tool_call_id] && /^(exit [1-9]|Nothing answered|The sandbox could not|Your call was cut off|This was interrupted|The old text)/.test(m.content || '')) byId[m.tool_call_id].className = 'warn';
+      else if (m.role === 'tool' && byId[m.tool_call_id] && /^(exit [1-9]|Nothing answered|The sandbox could not|Your call was cut off|This was interrupted|The old text|Nothing is answering|verify cannot run|Console errors: [1-9])/.test(m.content || '')) byId[m.tool_call_id].className = 'warn';
     });
     return els;
   }
@@ -587,6 +596,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
         else if (m.call) { const li = ui.cur[ui.order[ui.next++]] || logLine(log, '', 'now'); tool(li, TOOL[m.call.name] || m.call.name, m.call.arg); ui.byId[m.call.id] = li; li.dataset.tool = m.call.name; }
         else if (m.result) { const li = ui.byId[m.result.id]; ui.closed = true; if (li) { li.className = m.result.ok ? 'done' : 'warn'; if (m.result.secs >= 3) li.append(el('span', 'arg', ` ${m.result.secs}s`)); if (!m.result.ok) li.appendChild(el('pre', '', String(m.result.tail).slice(-500))); }
           if (m.preview) { p.preview = m.preview; p.up = true; p.serve = p.serve || 'started'; $('appframe').dataset.url = ''; paintStage(); pane('preview'); } }
+        else if (m.shots) { const li = ui.byId[m.shots.id], box = el('li', 'say'); box.appendChild(shotsEl(m.shots)); if (li) li.after(box); else log.appendChild(box); }
         else if (m.error) { if (ui.wait) { ui.wait.className = 'warn'; ui.wait = null; } throw { code: String(m.error), why: m.why ? String(m.why) : '' }; }
         else if (m.done) { thought(); if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } return !!m.more; } } } }
     catch (e) { if (e && e.code) throw e; throw { code: S.ctl.signal.aborted ? 'cancelled' : 'upstream_error' }; }
