@@ -873,3 +873,21 @@ def test_every_step_that_changes_files_can_be_read_compared_and_gone_back_to(cli
     for path in ("files", "file?path=a", "diff?step=a", "zip"):
         assert client.get(f"{base}/{path}").status_code == 401
     assert client.post(f"{base}/restore", json={"step": write}).status_code == 401
+
+
+@needs_git
+def test_a_sandbox_homes_own_clutter_is_not_shown_as_project_files(signed_in, monkeypatch, tmp_path):
+    monkeypatch.setenv("SANDBOX", "local")
+    clutter = "mkdir -p .codex/tmp .github/workflows .cache && echo x > .codex/tmp/lock && echo x > .npmrc && echo x > .sudo_as_admin_successful && echo x > .cache/y"
+    seen, deltas = _scripted([("tool", "bash", {"command": clutter + " && echo 'on: push' > .github/workflows/ci.yml && echo '{}' > .eslintrc.json && echo hi > app.js"})],
+                             [("t", "Done.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "text": "Go"}))
+    assert [f["path"] for f in signed_in.get(f"/api/apps/{made['id']}/files").json()["files"]] == [".eslintrc.json", ".github/workflows/ci.yml", "app.js"]
+    # a history started under an older list of what to leave out drops what the new list leaves out
+    folder = tmp_path / "sandboxes" / made["sandbox"]
+    subprocess.run(f"cd {folder} && echo 1 > .ft-history/ft-rules && : > .ft-history/info/exclude && echo x > .bashrc && "
+                   "git --git-dir=.ft-history --work-tree=. add -A && git --git-dir=.ft-history --work-tree=. commit -q -m old", shell=True, check=True)
+    assert ".npmrc" in subprocess.run(f"cd {folder} && git --git-dir=.ft-history --work-tree=. ls-files", shell=True, capture_output=True, text=True).stdout
+    assert [f["path"] for f in signed_in.get(f"/api/apps/{made['id']}/files").json()["files"]] == [".eslintrc.json", ".github/workflows/ci.yml", "app.js"]

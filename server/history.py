@@ -16,15 +16,24 @@ import shlex
 # Where the history lives: beside the project in the sandbox's home, or where FT_HISTORY says.
 WHERE = '"${FT_HISTORY:-$HOME/.ft-history}"'
 GIT = f"git --git-dir={WHERE} --work-tree=."
+# What is installed or built, files of secrets, and every folder whose name starts with a dot except the few that
+# are part of a project. (In a hosted sandbox the project folder is also the home folder, so tools leave their own
+# dot-folders and dot-files in it.)
 _LEFT_OUT = ("node_modules/", "dist/", "build/", "out/", "coverage/", "__pycache__/", "*.log", "*.pyc", ".env", ".env.*", "!.env.example",
-             ".ft-history/", ".ft-verify/", ".git/", ".cache/", ".npm/", ".config/", ".local/", ".next/", ".nuxt/", ".svelte-kit/", ".venv/",
-             ".vercel/", ".pki/", ".bun/", ".yarn/", ".pnpm-store/", ".turbo/", ".parcel-cache/")
+             ".*/", "!.github/", "!.vscode/", "!.husky/", "!.storybook/", "!.devcontainer/",
+             ".npmrc", ".yarnrc", ".bash_history", ".bashrc", ".bash_profile", ".bash_logout", ".profile", ".zshrc", ".gitconfig", ".wget-hsts",
+             ".lesshst", ".node_repl_history", ".python_history", ".sudo_as_admin_successful", ".viminfo", ".DS_Store")
+RULES = 2   # raise when the list above changes: each history then re-reads which files it keeps
 
 # A shell function: ft_snap "what was done" snapshots the files if any changed, and prints the snapshot's name.
 SNAP = ("ft_snap() { command -v git >/dev/null 2>&1 || return 0; "
         f'if [ ! -d {WHERE} ]; then ' + GIT + " init -q >/dev/null 2>&1 || return 0; "
         "printf '%s\\n' " + " ".join(shlex.quote(p) for p in _LEFT_OUT) + f' > {WHERE}/info/exclude; '
         + GIT + " config user.name agent; " + GIT + " config user.email agent@forkandtell.local; " + GIT + " config core.autocrlf false; fi; "
+        # the list of what is left out changed since this history was started: apply the new list to what is already kept
+        f'if [ "$(cat {WHERE}/ft-rules 2>/dev/null)" != {RULES} ]; then '
+        "printf '%s\\n' " + " ".join(shlex.quote(p) for p in _LEFT_OUT) + f" > {WHERE}/info/exclude; "
+        + GIT + f" rm -r -q --cached . >/dev/null 2>&1; echo {RULES} > {WHERE}/ft-rules; fi; "
         + GIT + " add -A >/dev/null 2>&1; " + GIT + " diff --cached --quiet 2>/dev/null && return 0; "
         + GIT + ' commit -q -m "$1" >/dev/null 2>&1 && echo "FT-SNAPSHOT $(' + GIT + ' rev-parse --short=12 HEAD)"; }')
 _MARK = re.compile(r"\n?FT-SNAPSHOT ([0-9a-f]{12})\s*$")
