@@ -133,6 +133,9 @@ select { height: 28px; border-radius: 6px; border: 1px solid var(--line); backgr
 @media (max-width: 900px) { .files { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(60px, 30%) minmax(0, 1fr) } .tree { border-right: 0; border-bottom: 1px solid var(--line) } }
 .shots { max-width: calc(100% - 20px); overflow: hidden } .shots div { display: grid; grid-template-columns: minmax(0, 3.3fr) minmax(0, 1fr); gap: 10px; padding: 0 10px 10px; align-items: start }
 .shots img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff }
+.queued { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px } .queued:empty { display: none } .queued span { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 4px 3px 9px; border: 1px dashed var(--line-2); border-radius: 6px; font: 400 11.5px/1.4 var(--mono); color: var(--dim) }
+.queued span i { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px } .queued button { width: 18px; height: 18px; color: var(--faint) } .queued button:hover { color: var(--err) }
+.log li .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px } .log li .acts .btn { height: 24px; padding: 0 8px; font: 500 11.5px/1 var(--mono) }
 .mode { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; width: max-content }
 .mode button { height: 26px; padding: 0 11px; border-radius: 6px; font: 500 12px/1 var(--mono); color: var(--faint) } .mode button:hover { color: var(--ink) } .mode button[aria-pressed="true"] { background: var(--raise); color: var(--ink) }
 .tabs a { align-self: center; padding: 0 10px; font: 500 12px/1 var(--mono); color: var(--faint); text-decoration: none } .tabs a:hover { color: var(--ink) }
@@ -248,6 +251,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
         <div class="chat">
           <div class="thread" id="thread" aria-live="polite"></div>
           <div class="dock">
+            <div class="queued" id="queued" aria-label="Messages waiting to be sent"></div>
             <form class="prompt" id="c2">
               <div class="chips" data-chips></div>
               <div class="in"><textarea id="change" aria-label="Ask for a change" placeholder="Ask for a change, or type / for commands"></textarea></div>
@@ -381,6 +385,13 @@ Quality bar: this should look and feel like a finished product made by a careful
   const S = { view: 'build', models: [], model: '', canDeploy: false, sessions: [], project: null, readonly: false, viewing: -1, busy: false, ctl: null, onError: null, tab: 'preview', mode: 'page', sandbox: false };
   // An app project has its own sandbox: the agent works there, and the preview is the server it started.
   const isApp = (p) => !!p && p.kind === 'app';
+  // What a session has used: tokens, the provider's credits (tokens weighted by model), dollars when a price is set, sandbox time.
+  const big = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n || 0));
+  const money = (credits) => (S.creditUsd ? `$${(credits / 1e6 * S.creditUsd).toFixed(2)}` : `${big(credits)} credits`);
+  function meterText(p) { const m = p.meter; if (!m || !m.credits) return ''; const mins = Math.round((m.sandbox_s || 0) / 60);
+    return ` · ${big(m.in)} in / ${big(m.out)} out · ${money(m.credits)}${p.cap ? ` of ${money(p.cap)}` : ''}${mins ? ` · ${mins}m sandbox` : ''}`; }
+  function meterTitle(p) { const m = p.meter; if (!m || !m.credits) return 'Nothing used yet.'; const rows = Object.entries(m.models || {}).map(([name, u]) => `${name}: ${u.answers} answers, ${big(u.in)} in, ${big(u.out)} out, ${big(u.credits)} credits`);
+    return [...rows, `Sandbox: ${Math.round((m.sandbox_s || 0) / 60)} min while the agent worked`, S.creditUsd ? `Dollars at $${S.creditUsd} per million credits.` : 'Credits are tokens weighted by model. No dollar price is set on this server.', p.cap ? `Spend cap: ${money(p.cap)}. /cap off lifts it.` : 'No spend cap. /cap 5 sets one.'].join('\n'); }
   const label = (key) => (S.models.find((m) => m.key === key) || {}).label || key || 'a model';
   const latest = () => S.project && S.project.versions[S.project.versions.length - 1];
   const shown = () => S.project && S.project.versions[S.viewing < 0 ? S.project.versions.length - 1 : S.viewing];
@@ -442,7 +453,7 @@ Quality bar: this should look and feel like a finished product made by a careful
   function paintTop() {
     const p = S.project, inBuild = S.view === 'build', app = isApp(p), has = inBuild && !!(p && (p.versions.length || app)), mine = has && !S.readonly && !app, asked = app ? (p.turnEls || []).length + (S.busy ? 1 : 0) : 0;
     $('pname').hidden = !has; if (has && document.activeElement !== $('pname')) $('pname').value = p.name || 'Untitled'; $('pname').readOnly = S.readonly;
-    $('crumb').textContent = !inBuild ? S.view : app ? `app · ${asked} prompt${asked === 1 ? '' : 's'}` : has ? `${p.versions.length} version${p.versions.length === 1 ? '' : 's'}${p.published ? ' · published' : ''}${S.readonly ? ' · read-only' : ''}` : 'new build';
+    $('crumb').title = app ? meterTitle(p) : ''; $('crumb').textContent = !inBuild ? S.view : app ? `app · ${asked} prompt${asked === 1 ? '' : 's'}${meterText(p)}` : has ? `${p.versions.length} version${p.versions.length === 1 ? '' : 's'}${p.published ? ' · published' : ''}${S.readonly ? ' · read-only' : ''}` : 'new build';
     $('deploy').hidden = !mine; $('publish').hidden = !mine || !p.id;
     const live = has && p.live && p.live.url; $('live').hidden = !live;
     if (live) { const behind = p.live.version < p.versions.length; $('live').href = p.live.url; $('live').className = behind ? 'chip behind' : 'chip'; $('live').querySelector('span').textContent = p.live.url.replace(/^https:\/\//, ''); $('live').title = behind ? 'The live site is an older version. Deploy to update it.' : 'Live';
@@ -450,7 +461,7 @@ Quality bar: this should look and feel like a finished product made by a careful
     else { $('deploy').textContent = 'Deploy'; $('deploy').disabled = S.busy || !S.canDeploy; $('deploy').title = S.canDeploy ? '' : 'Deploying is not set up on this server yet.'; }
     if (mine && p.id) $('publish').textContent = p.published ? 'Unpublish' : 'Publish';
     $('c2').hidden = S.readonly; $('readonly').hidden = !S.readonly;
-    $('go2').disabled = S.busy; $('go1').disabled = S.busy; $('stop').hidden = !S.busy;
+    $('go2').disabled = false; $('go2').textContent = S.busy ? 'Queue' : 'Send'; $('go1').disabled = S.busy; $('stop').hidden = !S.busy;
     if (!S.busy) $('status').textContent = '⏎ send · / commands · drop or paste files';
   }
   function paintBuild() { const has = !!(S.project && (S.project.versions.length || S.busy || isApp(S.project))); $('start').hidden = has; $('work').hidden = !has; paintTop(); paintStage(); paintSessions(); }
@@ -620,7 +631,8 @@ Only name programs you are confident exist and are widely used. Prefer free ones
           if (m.preview) { p.preview = m.preview; p.up = true; p.serve = p.serve || 'started'; $('appframe').dataset.url = ''; paintStage(); pane('preview'); } }
         else if (m.shots) { const li = ui.byId[m.shots.id], box = el('li', 'say'); box.appendChild(shotsEl(m.shots)); if (li) li.after(box); else log.appendChild(box); }
         else if (m.error) { if (ui.wait) { ui.wait.className = 'warn'; ui.wait = null; } throw { code: String(m.error), why: m.why ? String(m.why) : '' }; }
-        else if (m.done) { thought(); if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } return !!m.more; } } } }
+        else if (m.meter) { p.meter = m.meter; paintTop(); }
+        else if (m.done) { thought(); if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } if (m.stopped) throw { code: 'cancelled' }; if (m.capped) throw { code: 'capped' }; return !!m.more; } } } }
     catch (e) { if (e && e.code) throw e; throw { code: S.ctl.signal.aborted ? 'cancelled' : 'upstream_error' }; }
     // The stream ended without its closing line: the server's time for one request ran out. The work so far is kept.
     if (!got) throw { code: 'upstream_error' }; return true;
@@ -634,21 +646,37 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     const began = Date.now(), spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏', ui = { cur: {}, order: [], next: 0, closed: false, byId: {}, say: null, mind: null, think: '', wait: null, waitFrom: 0 };
     const tick = setInterval(() => { const ms = Date.now() - began, st = $('status'); st.textContent = ''; st.append(el('b', '', spin[Math.floor(ms / 120) % spin.length]), ` ${label(S.model)} · ${clock(ms)} · esc to stop`);
       if (ui.wait) tool(ui.wait, 'Think', '', clock(Date.now() - ui.waitFrom)); }, 120);
+    let failed = false;
     try {
       if (!p.id) { p.id = (await api('apps', 'POST', {})).id; history.replaceState(null, '', `#p/${p.id}`); }
       let body = { model: S.model, text, images: att.images, files: att.files }, more = true;
       for (let n = 0; more && n < 14; n++) { more = await leg(p, body, log, ui); body = { model: S.model, more: true }; }
       logLine(log, more ? `Paused after ${clock(Date.now() - began)}. Say "continue" to go on.` : `Done in ${clock(Date.now() - began)}`, more ? 'warn' : 'done');
     } catch (e) {
-      const code = e && e.code; Object.values(ui.cur).forEach((li) => { if (li.className === 'now') li.className = 'warn'; });
-      logLine(log, code === 'cancelled' ? 'Stopped' : SORRY[code] || (e && e.message) || 'That did not work. Try again.', code === 'cancelled' ? 'warn' : 'err');
+      failed = true; const code = e && e.code; Object.values(ui.cur).forEach((li) => { if (li.className === 'now') li.className = 'warn'; });
+      if (code === 'capped') { const li = logLine(log, `Paused: this session reached its spend cap of ${money(p.cap || 0)}. Raise the cap to let it go on.`, 'warn'), acts = el('div', 'acts');
+        [['Double the cap', (p.cap || 0) * 2], ['Lift the cap', 0]].forEach(([name, cap]) => { const b = el('button', 'btn', name); b.type = 'button'; b.onclick = async () => { acts.hidden = true; if (await setCap(cap)) agent('continue'); }; acts.appendChild(b); }); li.appendChild(acts); }
+      else logLine(log, code === 'cancelled' ? 'Stopped' : SORRY[code] || (e && e.message) || 'That did not work. Try again.', code === 'cancelled' ? 'warn' : 'err');
       if (e && e.why) logLine(log, e.why, 'sub');
       if (!p.id) { S.project = null; $('idea').value = text; }
     }
-    clearInterval(tick); S.busy = false; if (ui.mind) ui.mind.remove(); if (ui.wait) { if (ui.wait.className === 'now') ui.wait.className = 'warn'; ui.wait = null; }
-    if (S.project === p) { p.turnEls.push(turn); paintBuild(); paintThread(); } loadSessions();
+    clearInterval(tick); S.busy = false; S.stopping = false; if (ui.mind) ui.mind.remove(); if (ui.wait) { if (ui.wait.className === 'now') ui.wait.className = 'warn'; ui.wait = null; }
+    if (S.project === p) { p.turnEls.push(turn); paintBuild(); paintThread(); } loadSessions(); drain(failed);
   }
-  const submit = (text) => { if (heard) heard.stop(); return submitNow(text); };
+  // A message typed while the agent is working waits its turn instead of being dropped.
+  const queue = [];
+  function paintQueue() { const box = $('queued'); box.textContent = ''; queue.forEach((text, i) => { const c = el('span'), x = el('button', '', '×'); x.type = 'button'; x.setAttribute('aria-label', 'Take this waiting message out'); x.onclick = () => { queue.splice(i, 1); paintQueue(); }; c.append(el('i', '', `next: ${text}`), x); box.appendChild(c); }); }
+  // After a turn: send the next waiting message. After a stop or a failure they are handed back instead, to send or not.
+  function drain(failed) { if (!queue.length) return; if (failed) { $('change').value = [$('change').value, ...queue.splice(0)].filter(Boolean).join('\n'); paintQueue(); return toast('Your waiting messages are back in the box.'); }
+    const next = queue.shift(); paintQueue(); setTimeout(() => submitNow(next), 50); }
+  // Stop the agent: end the command it is running in the sandbox and tell it to go no further, then let go of the stream.
+  async function stopNow() { const p = S.project; if (!S.busy || !S.ctl || S.stopping) return; if (!isApp(p) || !p.id) return S.ctl.abort();
+    S.stopping = true; $('status').textContent = 'Stopping…'; const ctl = S.ctl;
+    try { await Promise.race([api(`apps/${p.id}/stop`, 'POST', {}), new Promise((r) => setTimeout(r, 6000))]); } catch (e) { /* the stream is let go of either way */ }
+    setTimeout(() => { if (S.busy && S.ctl === ctl) ctl.abort(); }, 4000); }
+  async function setCap(credits) { const p = S.project; if (!isApp(p) || !p.id) { toast('Start an app build first.'); return false; }
+    try { const saved = await api(`projects/${p.id}`, 'PUT', { cap: credits }); p.cap = saved.cap; paintTop(); toast(p.cap ? `Spend cap: ${money(p.cap)} for this session.` : 'No spend cap on this session.'); return true; } catch (e) { toast(e.message); return false; } }
+  const submit = (text) => { if (heard) heard.stop(); text = (text || '').trim(); if (S.busy && text && S.project && !S.readonly) { if (queue.length >= 5) return toast('Five messages are waiting already.'); queue.push(text); $('change').value = ''; $('idea').value = ''; paintQueue(); return toast('It will be sent when this turn ends.'); } return submitNow(text); };
   const submitNow = (text) => ((S.project ? isApp(S.project) : S.mode === 'app' && S.sandbox) ? agent(text) : build(text));
   function setMode(mode) { S.mode = mode === 'app' && S.sandbox ? 'app' : 'page'; try { localStorage.setItem('ft-mode', S.mode); } catch (e) {}
     document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === S.mode));
@@ -794,7 +822,8 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     { k: '/code', d: 'show the code', run: () => { tabTo(isApp(S.project) ? 'files' : 'code'); if (isApp(S.project)) loadFiles(); } }, { k: '/preview', d: 'show the running build', run: () => tabTo('preview') },
     { k: '/phone', d: 'preview at phone size', run: () => sizeTo('phone') }, { k: '/desktop', d: 'preview at full size', run: () => sizeTo('desktop') },
     { k: '/copy', d: 'copy index.html', run: () => $('copy').click() }, { k: '/reload', d: 'restart the preview', run: () => $('reload').click() },
-    { k: '/stop', d: 'stop the build that is running', run: () => S.ctl && S.ctl.abort() }, { k: '/connectors', d: 'connect GitHub and other services', run: () => go('connectors') }, { k: '/explore', d: 'see published builds', run: () => go('explore') },
+    { k: '/stop', d: 'stop the build that is running', run: () => stopNow() },
+    { k: '/cap', d: S.creditUsd ? 'spend cap for this session in dollars: /cap 5, or /cap off' : 'spend cap in millions of credits: /cap 5, or /cap off', keep: true, run: (bx) => { bx.value = '/cap '; bx.focus(); } }, { k: '/connectors', d: 'connect GitHub and other services', run: () => go('connectors') }, { k: '/explore', d: 'see published builds', run: () => go('explore') },
   ];
   function openPop(items, box) {
     popItems = items; popAt = 0; popBox = box; pop.textContent = ''; if (!items.length) return closePop();
@@ -819,12 +848,13 @@ Only name programs you are confident exist and are widely used. Prefer free ones
         if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return pick(popAt); }
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return closePop(); }
       }
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (box.value.trim().startsWith('/')) return toast('That is not a command. Type / to see them.'); submit(box.value); }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); const cap = box.value.trim().match(/^\/cap\s+(off|none|0|[0-9]+(?:\.[0-9]+)?)$/i); if (cap) { box.value = ''; closePop(); const n = parseFloat(cap[1]) || 0; return setCap(Math.round(S.creditUsd ? n / S.creditUsd * 1e6 : n * 1e6)); }
+        if (box.value.trim().startsWith('/')) return toast('That is not a command. Type / to see them.'); submit(box.value); }
     });
   };
   send($('c1'), $('idea')); send($('c2'), $('change'));
-  $('stop').onclick = () => S.ctl && S.ctl.abort();
-  addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (!$('pop').hidden) return closePop(); if (S.busy && S.ctl && S.view === 'build') S.ctl.abort(); });
+  $('stop').onclick = () => stopNow();
+  addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (!$('pop').hidden) return closePop(); if (S.busy && S.ctl && S.view === 'build') stopNow(); });
   $('pname').addEventListener('change', () => { if (S.project && !S.readonly) { S.project.name = $('pname').value.trim() || 'Untitled'; save(); } });
   $('deploy').onclick = async () => {
     const p = S.project; if (!p || !p.id || S.busy) return; $('deploy').disabled = true; $('deploy').textContent = 'Deploying…';
@@ -895,7 +925,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   // ---------------------------------------------------------------- start
   function setModel(key) { S.model = key; try { localStorage.setItem('ft-model', key); } catch (e) {} [$('model1'), $('model2')].forEach((s) => { s.value = key; }); hello(); }
   function hello() { const h = $('hello'); h.textContent = ''; h.append(el('b', '', 'fork&tell'), ' · ', el('em', '', label(S.model)), ` · ${S.sessions.length} session${S.sessions.length === 1 ? '' : 's'}\nDescribe an app. The agent plans it, writes it, runs it, and fixes what breaks.`); }
-  api('models').then(async ({ models, deploy, storage, sandbox }) => {
+  api('models').then(async ({ models, deploy, storage, sandbox, credit_usd }) => { S.creditUsd = credit_usd || 0;
     S.models = models; S.canDeploy = deploy; S.sandbox = !!sandbox; $('mode').hidden = !S.sandbox; let mode = 'page'; try { mode = localStorage.getItem('ft-mode') || 'page'; } catch (e) {} setMode(mode); $('notice').hidden = storage !== 'none';
     [$('model1'), $('model2')].forEach((s) => { models.forEach((m) => { const o = el('option', '', m.label); o.value = m.key; s.appendChild(o); }); s.onchange = () => setModel(s.value); });
     let kept = ''; try { kept = localStorage.getItem('ft-model') || ''; } catch (e) {}

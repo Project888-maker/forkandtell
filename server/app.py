@@ -252,7 +252,8 @@ async def models(request: Request):
     if not _signed_in(request):
         return _refused()
     return {"models": [{"key": key, "label": label, "vision": key not in NO_VISION} for key, label, _ in MODELS],
-            "deploy": bool(os.getenv("VERCEL_TOKEN", "").strip()), "storage": storage(), "sandbox": bool(sandbox.kind())}
+            "deploy": bool(os.getenv("VERCEL_TOKEN", "").strip()), "storage": storage(), "sandbox": bool(sandbox.kind()),
+            "credit_usd": credit_price()}
 
 
 # ---------------------------------------------------------------- writing
@@ -522,6 +523,12 @@ def _apply(project: dict, body: dict) -> str | None:
         project["name"] = re.sub(r"\s+", " ", str(body["name"])).strip()[:60] or "Untitled"
     if "published" in body:
         project["published"] = bool(body["published"])
+    if "cap" in body:   # the most this session may spend, in credits; nothing, or zero, for no limit
+        try:
+            cap = int(float(body["cap"] or 0))
+        except (TypeError, ValueError):
+            return "the cap must be a number"
+        project["cap"] = cap if cap > 0 else None
     project["updated"] = int(time.time())
     return None
 
@@ -612,6 +619,8 @@ READ_LINES = 800           # how much of a file read_file shows at a time
 LAST_OUTPUT = "/tmp/ft-last-output.txt"   # in the sandbox: everything the last bash command printed
 SUMMARISE_OVER = 260_000   # characters of conversation sent to the model before the older part is summarised
 KEEP_RECENT = 14           # messages always sent word for word
+STOP_FLAG = "/tmp/ft-stop"      # in the sandbox: put there when the person presses Stop
+RUN_PID = "/tmp/ft-run.pid"     # in the sandbox: the command the agent is running right now
 MODEL_TRIES = 4            # a model call that fails before a word is asked again, waiting longer each time
 SILENCE_SECONDS = 75       # a model call that sends nothing at all for this long is given up on and asked again
 # When a model keeps giving nothing, a close relative carries on for the rest of the request, and the page says so.
@@ -671,7 +680,8 @@ TOOLS = [{"type": "function", "function": {"name": name, "description": does, "p
 async def _agent_deltas(model: str, messages: list[dict]):
     """One model answer that may call tools: ("r", text), ("t", text), ("tool", index, id, name, piece of arguments), ("end", reason)."""
     base = (os.getenv("ANYMODEL_BASE_URL", "").strip() or "https://anymodel.org/v1").rstrip("/")
-    payload = {"model": model, "stream": True, "max_tokens": 32000, "reasoning_effort": "low", "messages": messages, "tools": TOOLS}
+    payload = {"model": model, "stream": True, "max_tokens": 32000, "reasoning_effort": "low", "messages": messages, "tools": TOOLS,
+               "stream_options": {"include_usage": True}}   # the last line of the answer then says how many tokens it took
     headers = {"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"}
     heard = time.time()
     async with httpx.AsyncClient(timeout=httpx.Timeout(240, connect=15)) as client:
@@ -680,7 +690,7 @@ async def _agent_deltas(model: str, messages: list[dict]):
                 raise _Unavailable(model)
             if response.status_code != 200:
                 raise RuntimeError(f"HTTP {response.status_code}: {(await response.aread())[:300]!r}")
-            got, finish, rows = False, "", response.aiter_lines().__aiter__()
+            got, finish, spent, rows = False, "", None, response.aiter_lines().__aiter__()
             while True:
                 try:  # lines that only keep the connection open do not count: a model that says nothing for this long is given up on
                     line = await asyncio.wait_for(rows.__anext__(), max(1.0, heard + SILENCE_SECONDS - time.time()))
@@ -713,9 +723,62 @@ async def _agent_deltas(model: str, messages: list[dict]):
                     fn = call.get("function") or {}
                     yield ("tool", int(call.get("index") or 0), call.get("id") or "", fn.get("name") or "", fn.get("arguments") or "")
                 finish = choice.get("finish_reason") or finish
+                if isinstance(event.get("usage"), dict):
+                    spent = event["usage"]
             if not got:
                 raise _Empty(model)
+            if spent:
+                yield ("usage", int(spent.get("prompt_tokens") or 0), int(spent.get("completion_tokens") or 0))
             yield ("end", finish)
+
+
+# What a token costs, per model, in the provider's own unit ("credits": tokens times a weight), as the provider listed
+# them on 4 Dec 2026. They are asked for afresh now and then; these are what is used until, or unless, it answers.
+WEIGHTS = {"cc/claude-fable-5-2": (16.0, 16.0), "cc/claude-opus-5-5": (6.0, 6.0), "cx/gpt-6.2-astra": (5.0, 5.0),
+           "cx/gpt-6.2-sol": (2.5, 2.5), "ds/deepseek-v4.1-flash": (0.55, 0.55)}
+_weights_at = 0.0
+
+
+async def _weights() -> dict:
+    """The current weights, refreshed from the provider at most once an hour."""
+    global _weights_at
+    if time.time() - _weights_at > 3600 and _key():
+        _weights_at = time.time()
+        try:
+            base = (os.getenv("ANYMODEL_BASE_URL", "").strip() or "https://anymodel.org/v1").rstrip("/")
+            async with httpx.AsyncClient(timeout=8) as client:
+                listed = (await client.get(f"{base}/models", headers={"Authorization": f"Bearer {_key()}"})).json().get("data") or []
+            for item in listed:
+                cost = ((item.get("billing") or {}).get("coefficient") or {}) if (item.get("billing") or {}).get("unit") == "token" else {}
+                if item.get("id") in WEIGHTS and cost.get("input") and cost.get("output"):
+                    WEIGHTS[item["id"]] = (float(cost["input"]), float(cost["output"]))
+        except Exception as exc:
+            logger.info("the provider's prices could not be refreshed: %s", str(exc)[:200])
+    return WEIGHTS
+
+
+def credit_price() -> float | None:
+    """What a million credits cost in dollars, when the owner has said (CREDIT_USD_PER_MILLION). Otherwise unknown."""
+    try:
+        price = float(os.getenv("CREDIT_USD_PER_MILLION", "") or 0)
+    except ValueError:
+        price = 0
+    return price if price > 0 else None
+
+
+def _metered(project: dict, served: str, tokens_in: int, tokens_out: int, weights: dict) -> dict:
+    """Add one model answer to the session's meter. Returns what that answer took."""
+    w_in, w_out = weights.get(served, (0.0, 0.0))
+    label = next((label for _, label, model in MODELS if model == served), served)
+    took = {"model": label, "in": tokens_in, "out": tokens_out, "credits": round(tokens_in * w_in + tokens_out * w_out)}
+    meter = project.setdefault("meter", {})
+    for key in ("in", "out", "credits"):
+        meter[key] = int(meter.get(key) or 0) + took[key]
+    mine = meter.setdefault("models", {}).setdefault(label, {"in": 0, "out": 0, "credits": 0, "answers": 0})
+    for key in ("in", "out", "credits"):
+        mine[key] += took[key]
+    mine["answers"] += 1
+    return took
 
 
 CHECKPOINT = """Stop working for a moment and act as a note-taker. The conversation so far is about to be put away, and you will carry on from your notes alone. Call no tool. Reply with exactly these sections, writing "(none)" under an empty one:
@@ -770,7 +833,8 @@ def _mended(chat: list[dict], see: bool = True) -> list[dict]:
     for at, message in enumerate(chat):
         message = dict(message)
         old = at < recent
-        message.pop("id", None)   # a restore's own name, for the page only
+        message.pop("id", None)      # a restore's own name, for the page only
+        message.pop("usage", None)   # what the answer took: kept with the step, not sent back
         if message.pop("ft", None) == "shots" and (at != newest or not see):
             # pictures are large: only the newest pair is sent again as pictures, and none to a model that cannot see
             message["content"] = ("(The pictures verify took at this point are not shown again.)" if see
@@ -832,12 +896,14 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
         limit = max(15, min(wanted, BASH_SECONDS_MOST, int(left) - 30))
         # Its own shell, nothing to read from (a tool that asks a question gets no answer and gives up), stopped from the
         # inside when its time is up, and everything it prints kept in a file so output too long to show can still be read.
-        code, out = await box.run(f"timeout -k 5 {limit} bash -c {shlex.quote(command)} < /dev/null > {LAST_OUTPUT} 2>&1; code=$?; "
+        code, out = await box.run(f"echo $$ > {RUN_PID}; timeout -k 5 {limit} bash -c {shlex.quote(command)} < /dev/null > {LAST_OUTPUT} 2>&1; code=$?; rm -f {RUN_PID}; "
                                   f"cat {LAST_OUTPUT}; {history.after('Bash: ' + command)}", timeout=limit + 15)
         out, project["_snapshot"] = history.taken(out)
         shown = sandbox.clip(out) if out.strip() else "(no output)"
         if len(out) > sandbox.MAX_OUTPUT:
             shown += f"\n[output shortened; all of it is in {LAST_OUTPUT} until the next command: grep it, or read part of it with sed -n]"
+        if code == 143:
+            return False, f"{shown.rstrip()}\n[stopped by the person]"
         if code in (124, 137):
             return False, (f"{shown.rstrip()}\n[stopped after {limit} seconds: it did not end on its own. If it was waiting for an answer, pass the "
                            "flags that answer for it; if it only needs longer, pass a larger timeout or do the work in smaller steps]")
@@ -942,7 +1008,7 @@ def _short(name: str, args: dict) -> str:
     return str(args.get("path") or "")[:120]
 
 
-async def _agent(project: dict, served: str, headers):
+async def _agent(project: dict, served: str, headers, carry_on: bool = False):
     """The agent's work on one request, as lines of JSON for the page."""
     global _running
     _running += 1
@@ -966,9 +1032,24 @@ async def _agent(project: dict, served: str, headers):
             return
         pictures = project.pop("_pictures", [])
         last_call, repeats, stood_in, reminded = None, 0, False, False
+        weights, worked = await _weights(), int((project.get("meter") or {}).get("sandbox_s") or 0)
+        if not carry_on:
+            await box.run(f"rm -f {STOP_FLAG}", timeout=15)   # a Stop pressed during an earlier turn is not held against this one
         for round_no in range(AGENT_ROUNDS):
             if time.time() - began > AGENT_SECONDS:
                 yield _line(done=True, more=True)
+                return
+            if (await box.run(f"test -f {STOP_FLAG} && rm -f {STOP_FLAG} && echo STOP", timeout=15))[1].strip().endswith("STOP"):
+                # The person pressed Stop. (The page going away is not relied on: a host may let a request run on.)
+                chat.append({"role": "user", "ft": "note", "content": "(A note from the tool, not the person: the person stopped you here. Wait for what they say next.)"})
+                project["updated"] = int(time.time())
+                await _io(_save, project)
+                yield _line(done=True, more=False, stopped=True)
+                return
+            cap = project.get("cap")
+            if cap and int((project.get("meter") or {}).get("credits") or 0) >= cap:
+                await _io(_save, project)
+                yield _line(done=True, more=False, capped={"cap": cap, "credits": project["meter"]["credits"]})
                 return
             try:
                 if await _put_away(project, served):
@@ -985,7 +1066,7 @@ async def _agent(project: dict, served: str, headers):
                 now += (f"\nThe app's server was last started with `{project['serve']}` and is managed by preview. Most servers pick up "
                         "changed files by themselves; call preview again only if this one needs a restart. Never start a server with bash.")
             messages.append({"role": "user", "content": f"(A note from the tool, not the person.\n{now})"})
-            text, calls, finish = "", {}, ""
+            text, calls, finish, took = "", {}, "", None
             await box.stay(sandbox.TOP_UP_BELOW)
             yield _line(thinking=True)   # the model has been asked: the page shows that it is thinking until its first word
             for attempt in range(MODEL_TRIES):
@@ -996,6 +1077,8 @@ async def _agent(project: dict, served: str, headers):
                             yield _line(t=event[1])
                         elif event[0] == "r":
                             yield _line(r=event[1])
+                        elif event[0] == "usage":
+                            took = _metered(project, served, event[1], event[2], weights)
                         elif event[0] == "tool":
                             _, index, call_id, name, piece = event
                             call = calls.setdefault(index, {"id": "", "name": "", "args": "", "told": 0})
@@ -1028,6 +1111,10 @@ async def _agent(project: dict, served: str, headers):
             for n, call in enumerate(ordered):
                 call["id"] = call["id"] or f"call_{round_no}_{n}"
             message = {"role": "assistant", "content": text or None}
+            project.setdefault("meter", {})["sandbox_s"] = worked + round(time.time() - began)
+            if took:
+                message["usage"] = took
+                yield _line(meter=project["meter"])
             if ordered:
                 message["tool_calls"] = [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in ordered]
             chat.append(message)
@@ -1174,7 +1261,21 @@ async def app_turn(project_id: str, request: Request):
         await _io(_save, project)   # kept before the work starts, so a failed start can be carried on from
         project["_uploads"], project["_pictures"] = uploads, pictures
     project["model"] = key
-    return StreamingResponse(_agent(project, served, request.headers), **ndjson)
+    return StreamingResponse(_agent(project, served, request.headers, carry_on), **ndjson)
+
+
+@app.post("/api/apps/{project_id}/stop")
+async def app_stop(project_id: str, request: Request):
+    """Stop the agent's turn: end the command it is running, and leave word for it to go no further.
+    The sandbox, the files and the app's own server are left as they are."""
+    project, box = await _code(project_id, request)
+    if box is None:
+        return project
+    try:
+        await box.run(f"touch {STOP_FLAG}; p=$(cat {RUN_PID} 2>/dev/null); [ -n \"$p\" ] && {{ pkill -TERM -P \"$p\"; sleep 0.4; pkill -KILL -P \"$p\"; }}; true", timeout=20)
+    finally:
+        await box.close()
+    return {"ok": True}
 
 
 @app.post("/api/apps/{project_id}/wake")
