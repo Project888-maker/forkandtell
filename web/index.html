@@ -209,7 +209,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
     <button class="btn ghost" id="publish" type="button" hidden>Publish</button>
     <button class="btn primary" id="deploy" type="button" hidden>Deploy</button>
   </header>
-  <div class="notice" id="notice" hidden>Projects are not being kept yet: no database is connected, so they disappear when the server restarts.</div>
+  <div class="notice" id="notice" hidden>No database is connected, so nothing can be saved. Connect a Postgres database to the project and redeploy.</div>
 
   <div class="body">
     <section class="view" id="v-build">
@@ -311,7 +311,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
     return { text, truncated };
   }
   const SORRY = { unavailable: 'That model is unavailable right now. Pick another one.', limit: 'The hourly build limit is reached. Try again later.', busy: 'Too many builds are running at once. Try again in a moment.',
-    empty: 'The model thought for too long and wrote nothing. Ask for something smaller, or split it into steps.', incomplete: 'The answer was cut short and could not be completed. Ask for something smaller.', upstream_error: 'The model stopped answering. Try again.', sandbox: 'The sandbox could not be started. Try again in a moment.' };
+    empty: 'The model thought for too long and wrote nothing. Ask for something smaller, or split it into steps.', incomplete: 'The answer was cut short and could not be completed. Ask for something smaller.', upstream_error: 'The model stopped answering. Try again.', sandbox: 'The sandbox could not be started. Try again in a moment.', storage: 'The work could not be saved, so it was stopped.' };
 
   // ---------------------------------------------------------------- what a build is, and how one is asked for
   const RULES = `You are the builder inside a tool where people make small web apps by describing them.
@@ -805,7 +805,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   function setModel(key) { S.model = key; try { localStorage.setItem('ft-model', key); } catch (e) {} [$('model1'), $('model2')].forEach((s) => { s.value = key; }); hello(); }
   function hello() { const h = $('hello'); h.textContent = ''; h.append(el('b', '', 'fork&tell'), ' · ', el('em', '', label(S.model)), ` · ${S.sessions.length} session${S.sessions.length === 1 ? '' : 's'}\nDescribe an app. The agent plans it, writes it, runs it, and fixes what breaks.`); }
   api('models').then(async ({ models, deploy, storage, sandbox }) => {
-    S.models = models; S.canDeploy = deploy; S.sandbox = !!sandbox; $('mode').hidden = !S.sandbox; let mode = 'page'; try { mode = localStorage.getItem('ft-mode') || 'page'; } catch (e) {} setMode(mode); $('notice').hidden = storage !== 'temporary';
+    S.models = models; S.canDeploy = deploy; S.sandbox = !!sandbox; $('mode').hidden = !S.sandbox; let mode = 'page'; try { mode = localStorage.getItem('ft-mode') || 'page'; } catch (e) {} setMode(mode); $('notice').hidden = storage !== 'none';
     [$('model1'), $('model2')].forEach((s) => { models.forEach((m) => { const o = el('option', '', m.label); o.value = m.key; s.appendChild(o); }); s.onchange = () => setModel(s.value); });
     let kept = ''; try { kept = localStorage.getItem('ft-model') || ''; } catch (e) {}
     setModel(models.some((m) => m.key === kept) ? kept : models[0].key);

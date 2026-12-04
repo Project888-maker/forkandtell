@@ -46,7 +46,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool as _io
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 
-from server import connectors, sandbox
+from server import connectors, db, sandbox
 
 load_dotenv()
 logger = logging.getLogger("forkandtell")
@@ -108,14 +108,30 @@ def _int_env(name: str, default: int) -> int:
 
 def _db_url() -> str:
     """The Postgres database projects are kept in, when there is one (Vercel sets this for a connected database)."""
-    return (os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or "").strip()
+    return db.url()
 
 
 def storage() -> str:
-    """Where projects are kept: "database", "disk", or "temporary" (a host with no disk of its own and no database)."""
+    """Where projects are kept: "database", "disk" (a server with a folder of its own), or "none".
+
+    A host like Vercel has no disk that lasts, so without a database there is nowhere to keep anything. That is
+    said plainly, and saving is refused, rather than keeping projects somewhere they will quietly vanish from.
+    """
     if _db_url():
         return "database"
-    return "temporary" if os.getenv("VERCEL") and not os.getenv("DATA_DIR") else "disk"
+    return "none" if os.getenv("VERCEL") and not os.getenv("DATA_DIR") else "disk"
+
+
+def _files() -> None:
+    """Called before anything is kept in or read from files: refuse where files do not last."""
+    if storage() == "none":
+        raise db.StorageError("No database is connected, so nothing can be kept. Connect a Postgres database to the "
+                              "project (it sets DATABASE_URL) and redeploy.")
+
+
+@app.exception_handler(db.StorageError)
+async def storage_down(request: Request, exc: db.StorageError):
+    return JSONResponse({"error": str(exc)}, status_code=503)
 
 
 def _data() -> Path:
@@ -219,7 +235,12 @@ async def logout():
 
 @app.get("/healthz")
 async def healthz():
-    return {"ok": True}
+    """Is the server up, and can it keep things? Names and numbers only, nothing secret."""
+    state = {"ok": True, "storage": storage()}
+    if storage() == "database":
+        state.update(await _io(db.health))
+        state["ok"] = state["db"] == "up"
+    return JSONResponse(state, status_code=200 if state["ok"] else 503)
 
 
 def _refused() -> JSONResponse:
@@ -375,22 +396,6 @@ _ID = re.compile(r"^[a-f0-9]{12}$")
 _LABELS = {key: label for key, label, _ in MODELS}
 
 
-_schema_ready = False
-
-
-def _pg():
-    """A connection to the projects table, made on first use."""
-    import psycopg
-
-    global _schema_ready
-    conn = psycopg.connect(_db_url(), autocommit=True, connect_timeout=10)
-    if not _schema_ready:
-        conn.execute("CREATE TABLE IF NOT EXISTS ft_projects "
-                     "(id text PRIMARY KEY, updated bigint NOT NULL DEFAULT 0, doc jsonb NOT NULL)")
-        _schema_ready = True
-    return conn
-
-
 def _file(project_id: str) -> Path:
     return _data() / "projects" / f"{project_id}.json"
 
@@ -399,9 +404,8 @@ def load_project(project_id: str) -> dict | None:
     if not _ID.match(project_id or ""):
         return None
     if _db_url():
-        with _pg() as conn:
-            row = conn.execute("SELECT doc FROM ft_projects WHERE id = %s", (project_id,)).fetchone()
-        return row[0] if row else None
+        return db.load(project_id)
+    _files()
     try:
         return json.loads(_file(project_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -410,16 +414,12 @@ def load_project(project_id: str) -> dict | None:
 
 def _save(project: dict) -> dict:
     if _db_url():
-        from psycopg.types.json import Jsonb
-
-        with _pg() as conn:
-            conn.execute("INSERT INTO ft_projects (id, updated, doc) VALUES (%s, %s, %s) "
-                         "ON CONFLICT (id) DO UPDATE SET updated = EXCLUDED.updated, doc = EXCLUDED.doc",
-                         (project["id"], int(project.get("updated", 0)), Jsonb(project)))
+        db.save(project, _summary(project))
         return project
+    _files()
     path = _file(project["id"])
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(project, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(json.dumps({k: v for k, v in project.items() if not k.startswith("_")}, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
     return project
 
@@ -428,8 +428,8 @@ def delete_stored(project_id: str) -> bool:
     if not _ID.match(project_id or ""):
         return False
     if _db_url():
-        with _pg() as conn:
-            return conn.execute("DELETE FROM ft_projects WHERE id = %s RETURNING id", (project_id,)).fetchone() is not None
+        return db.delete(project_id)
+    _files()
     path = _file(project_id)
     if not path.exists():
         return False
@@ -437,41 +437,41 @@ def delete_stored(project_id: str) -> bool:
     return True
 
 
-def _all_projects() -> list[dict]:
+def _summaries(published_only: bool = False) -> list[dict]:
+    """What the lists show of every project (or of the published ones), newest first."""
     if _db_url():
-        with _pg() as conn:
-            return [row[0] for row in conn.execute("SELECT doc FROM ft_projects ORDER BY updated DESC").fetchall()]
+        return db.summaries(_summary, published_only)
+    _files()
     found = []
     for path in (_data() / "projects").glob("*.json"):
         with suppress(OSError, ValueError):
             found.append(json.loads(path.read_text(encoding="utf-8")))
-    return sorted(found, key=lambda p: p.get("updated", 0), reverse=True)
+    found.sort(key=lambda p: p.get("updated", 0), reverse=True)
+    return [_summary(p) for p in found if p.get("published") or not published_only]
 
 
-def load_settings() -> dict:
-    """What belongs to the workspace rather than to one project: its connected services."""
+def _connected() -> dict:
+    """The connected services, their secrets still encrypted."""
     if _db_url():
-        with _pg() as conn:
-            conn.execute("CREATE TABLE IF NOT EXISTS ft_settings (name text PRIMARY KEY, doc jsonb NOT NULL)")
-            row = conn.execute("SELECT doc FROM ft_settings WHERE name = 'workspace'").fetchone()
-        return row[0] if row else {}
+        return db.connectors()
+    _files()
     try:
-        return json.loads((_data() / "settings.json").read_text(encoding="utf-8"))
+        return json.loads((_data() / "settings.json").read_text(encoding="utf-8")).get("connectors") or {}
     except (OSError, ValueError):
         return {}
 
 
-def save_settings(doc: dict) -> None:
+def _set_connector(key: str, entry: dict | None) -> None:
     if _db_url():
-        from psycopg.types.json import Jsonb
-
-        with _pg() as conn:
-            conn.execute("CREATE TABLE IF NOT EXISTS ft_settings (name text PRIMARY KEY, doc jsonb NOT NULL)")
-            conn.execute("INSERT INTO ft_settings (name, doc) VALUES ('workspace', %s) ON CONFLICT (name) DO UPDATE SET doc = EXCLUDED.doc", (Jsonb(doc),))
-        return
+        return db.set_connector(key, entry)
+    saved = _connected()
+    if entry is None:
+        saved.pop(key, None)
+    else:
+        saved[key] = entry
     path = _data() / "settings.json"
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(doc), encoding="utf-8")
+    tmp.write_text(json.dumps({"connectors": saved}), encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -530,7 +530,7 @@ def _apply(project: dict, body: dict) -> str | None:
 async def list_projects(request: Request):
     if not _signed_in(request):
         return _refused()
-    return {"projects": [_summary(p) for p in await _io(_all_projects)]}
+    return {"projects": await _io(_summaries)}
 
 
 @app.post("/api/projects")
@@ -598,7 +598,7 @@ async def delete_project(project_id: str, request: Request):
 async def explore(request: Request):
     if not _signed_in(request):
         return _refused()
-    return {"projects": [_summary(p) for p in await _io(_all_projects) if p.get("published")]}
+    return {"projects": await _io(_summaries, True)}
 
 
 # ---------------------------------------------------------------- app projects: an agent with a sandbox
@@ -1027,6 +1027,8 @@ async def _agent(project: dict, served: str, headers):
             project["updated"] = int(time.time())
             await _io(_save, project)
         yield _line(done=True, more=True)
+    except db.StorageError as exc:   # nothing more can be kept: stop here and say so, rather than work on and lose it
+        yield _line(error="storage", why=str(exc))
     finally:
         _running -= 1
         if box is not None:
@@ -1138,20 +1140,6 @@ OAUTH_COOKIE = "ft_oauth"
 
 def _github_app() -> tuple[str, str]:
     return os.getenv("GITHUB_CLIENT_ID", "").strip(), os.getenv("GITHUB_CLIENT_SECRET", "").strip()
-
-
-def _connected() -> dict:
-    return load_settings().get("connectors") or {}
-
-
-def _set_connector(key: str, entry: dict | None) -> None:
-    doc = load_settings()
-    saved = doc.setdefault("connectors", {})
-    if entry is None:
-        saved.pop(key, None)
-    else:
-        saved[key] = entry
-    save_settings(doc)
 
 
 @app.get("/api/connectors")

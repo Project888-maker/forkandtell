@@ -14,15 +14,15 @@ PAGE = "<!doctype html><html><head><title>Tip Splitter</title></head><body>hi</b
 def client(request, monkeypatch, tmp_path):
     """Every test runs with projects in files; with TEST_DATABASE_URL set, again with them in Postgres."""
     monkeypatch.delenv("POSTGRES_URL", raising=False)
+    monkeypatch.delenv("POSTGRES_PRISMA_URL", raising=False)
     monkeypatch.delenv("VERCEL", raising=False)
     if request.param == "database":
         url = os.getenv("TEST_DATABASE_URL")
         if not url:
             pytest.skip("TEST_DATABASE_URL is not set")
         monkeypatch.setenv("DATABASE_URL", url)
-        monkeypatch.setattr(ft, "_schema_ready", False)
-        with ft._pg() as conn:
-            conn.execute("TRUNCATE ft_projects")
+        with ft.db.connect() as conn:
+            conn.execute("TRUNCATE ft_projects, ft_steps, ft_connectors, ft_settings")
     else:
         monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
@@ -85,10 +85,16 @@ def test_where_projects_are_kept_is_reported(signed_in, monkeypatch, tmp_path):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("POSTGRES_URL", raising=False)
     assert signed_in.get("/api/models").json()["storage"] == "disk"
-    # On Vercel with no database, projects can only go to /tmp, and the page warns about it.
+    # On Vercel with no database there is nowhere that lasts: nothing is kept in a folder that will vanish.
+    # Reading and saving are refused, each with a message that says what to do.
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.delenv("DATA_DIR")
-    assert ft.storage() == "temporary" and str(ft._data()).startswith("/tmp/")
+    assert ft.storage() == "none" and signed_in.get("/api/models").json()["storage"] == "none"
+    assert signed_in.get("/healthz").json() == {"ok": True, "storage": "none"}
+    for refused in (signed_in.get("/api/projects"), signed_in.get("/api/explore"), signed_in.get("/api/connectors"),
+                    signed_in.post("/api/projects", json={"versions": [{"say": "x", "code": PAGE, "model": "fable-5.2"}]}),
+                    signed_in.put("/api/connectors/stripe", json={"values": {"STRIPE_SECRET_KEY": "sk_test_abc123456789"}})):
+        assert refused.status_code == 503 and "No database is connected" in refused.json()["error"]
     monkeypatch.setenv("DATABASE_URL", "postgresql://example")
     assert ft.storage() == "database"
 
@@ -627,3 +633,104 @@ def test_a_model_that_gives_nothing_is_hurried_then_stood_in_for_and_the_request
     assert events[-1]["error"] == "empty"
     # the request was kept even though nothing was built, so "continue" has something to continue
     assert signed_in.get(f"/api/projects/{other['id']}").json()["chat"] == [{"role": "user", "content": "Build Orbit again"}]
+
+
+# ---------------------------------------------------------------- the database
+
+needs_db = pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="TEST_DATABASE_URL is not set")
+
+
+def test_the_pooled_address_is_the_one_used(monkeypatch):
+    for name in ft.db.SOURCES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DATABASE_URL_UNPOOLED", "postgresql://direct")
+    monkeypatch.setenv("POSTGRES_URL_NON_POOLING", "postgresql://direct")
+    assert ft.db.url() == "" and ft.db.source() == ""            # the direct addresses alone are not taken
+    monkeypatch.setenv("POSTGRES_URL", "postgresql://pooled-b")
+    assert (ft.db.source(), ft.db.url()) == ("POSTGRES_URL", "postgresql://pooled-b")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://pooled-a")
+    assert (ft.db.source(), ft.db.url()) == ("DATABASE_URL", "postgresql://pooled-a")
+
+
+def test_a_database_that_cannot_be_reached_is_said_so_loudly(monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", "open sesame")
+    monkeypatch.setenv("APP_SECRET", "test-secret")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@127.0.0.1:9/none?connect_timeout=2")
+    ft._logins.clear()
+    client = TestClient(ft.app)
+    assert client.post("/login", json={"password": "open sesame"}).status_code == 200
+    for refused in (client.get("/api/projects"), client.get("/api/projects/abcdefabcdef"),
+                    client.post("/api/projects", json={"versions": [{"say": "x", "code": PAGE, "model": "fable-5.2"}]})):
+        assert refused.status_code == 503 and "cannot be reached" in refused.json()["error"]
+    health = client.get("/healthz")
+    assert health.status_code == 503 and health.json() == {"ok": False, "storage": "database", "db": "down", "source": "DATABASE_URL"}
+
+
+@needs_db
+def test_an_older_database_is_brought_up_to_date_without_losing_anything(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    import psycopg
+    from psycopg.types.json import Jsonb
+
+    chat = [{"role": "user", "content": "A guestbook"}, {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c1", "content": "ok"}]
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as conn:   # the database as the first versions left it
+        conn.execute("DROP TABLE IF EXISTS ft_steps, ft_connectors, ft_projects, ft_settings, ft_migrations CASCADE")
+        conn.execute("CREATE TABLE ft_projects (id text PRIMARY KEY, updated bigint NOT NULL DEFAULT 0, doc jsonb NOT NULL)")
+        conn.execute("CREATE TABLE ft_settings (name text PRIMARY KEY, doc jsonb NOT NULL)")
+        conn.execute("INSERT INTO ft_projects VALUES ('aaaaaaaaaaaa', 50, %s), ('bbbbbbbbbbbb', 60, %s)", (
+            Jsonb({"id": "aaaaaaaaaaaa", "kind": "app", "name": "Guestbook", "sandbox": "ft-aaaaaaaaaaaa", "chat": chat, "versions": [], "updated": 50}),
+            Jsonb({"id": "bbbbbbbbbbbb", "name": "Tip Splitter", "published": True, "fork_of": "aaaaaaaaaaaa", "updated": 60,
+                   "versions": [{"say": "split a bill", "code": PAGE, "model": "fable-5.2", "at": 1}]})))
+        conn.execute("INSERT INTO ft_settings VALUES ('workspace', %s)", (Jsonb({"connectors": {"stripe": {"values": {"STRIPE_SECRET_KEY": "sealed"}, "label": "", "at": 7}}}),))
+    ft.db.reset()
+    app_project = ft.load_project("aaaaaaaaaaaa")
+    assert app_project["chat"] == chat and app_project["name"] == "Guestbook"
+    with ft.db.connect() as conn:
+        assert [r[0] for r in conn.execute("SELECT version FROM ft_migrations ORDER BY version").fetchall()] == [v for v, _, _ in ft.db.MIGRATIONS]
+        assert conn.execute("SELECT doc ? 'chat' FROM ft_projects WHERE id = 'aaaaaaaaaaaa'").fetchone()[0] is False
+        assert conn.execute("SELECT kind, published, fork_of FROM ft_projects WHERE id = 'bbbbbbbbbbbb'").fetchone() == ("page", True, "aaaaaaaaaaaa")
+    listed = ft._summaries()
+    assert [(p["id"], p["versions"]) for p in listed] == [("bbbbbbbbbbbb", 1), ("aaaaaaaaaaaa", 1)] and listed[1]["kind"] == "app"
+    assert [p["id"] for p in ft._summaries(True)] == ["bbbbbbbbbbbb"]
+    assert ft._connected() == {"stripe": {"values": {"STRIPE_SECRET_KEY": "sealed"}, "label": "", "at": 7}}
+    ft.db.reset()
+    with ft.db.connect() as conn:                      # asked again, there is nothing left to apply
+        assert ft.db.migrate(conn) == []
+
+
+@needs_db
+def test_a_conversation_is_kept_step_by_step_and_only_ever_grows(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    ft.db.reset()
+    project = {"id": "cccccccccccc", "kind": "app", "name": "Steps", "sandbox": "ft-cccccccccccc", "versions": [], "updated": 5,
+               "chat": [{"role": "user", "content": "one"}], "_uploads": [("x", b"y")]}
+    ft._save(project)
+    project["chat"] += [{"role": "assistant", "content": "two"}, {"role": "user", "content": "three"}]
+    project["chat"][0] = {"role": "user", "content": "rewritten"}       # what is already kept is not rewritten
+    ft._save(project)
+    with ft.db.connect() as conn:
+        assert conn.execute("SELECT n, role, body->>'content' FROM ft_steps WHERE project_id = 'cccccccccccc' ORDER BY n").fetchall() == [
+            (0, "user", "one"), (1, "assistant", "two"), (2, "user", "three")]
+        assert conn.execute("SELECT doc ? 'chat', doc ? '_uploads', summary->>'versions' FROM ft_projects WHERE id = 'cccccccccccc'").fetchone() == (False, False, "2")
+    assert ft.delete_stored("cccccccccccc")
+    with ft.db.connect() as conn:
+        assert conn.execute("SELECT count(*) FROM ft_steps WHERE project_id = 'cccccccccccc'").fetchone()[0] == 0
+
+
+@needs_db
+def test_a_preview_never_changes_the_database_it_shares_with_the_live_site(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    import psycopg
+
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as conn:
+        conn.execute("DELETE FROM ft_migrations WHERE version = (SELECT max(version) FROM ft_migrations)")   # as if one were still to come
+    ft.db.reset()
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    with pytest.raises(ft.db.StorageError, match="will not change it"):
+        ft.db.connect()
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM ft_migrations").fetchone()[0] == len(ft.db.MIGRATIONS) - 1
+        conn.execute("INSERT INTO ft_migrations (version, name) VALUES (%s, 'put back')", (ft.db.MIGRATIONS[-1][0],))
+    ft.db.reset()
+    ft.db.connect().close()                       # a preview whose database is already up to date works as usual
