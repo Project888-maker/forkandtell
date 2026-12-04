@@ -76,8 +76,10 @@ class _Base:
     async def run(self, script: str, *, data: bytes | None = None, timeout: float = 120, sudo: bool = False) -> tuple[int, str]:
         raise NotImplementedError
 
-    async def write(self, path: str, data: bytes) -> tuple[int, str]:
-        return await self.run(f'mkdir -p "$(dirname {shlex.quote(path)})" && cat > {shlex.quote(path)}', data=data, timeout=60)
+    async def write(self, path: str, data: bytes, then: str = "") -> tuple[int, str]:
+        """Write a file. `then` is shell run straight after, with the write's exit code in $code."""
+        script = f'mkdir -p "$(dirname {shlex.quote(path)})" && cat > {shlex.quote(path)}'
+        return await self.run(f"{script}; code=$?; {then}" if then else script, data=data, timeout=60)
 
     async def up(self) -> bool:
         return (await self.run(_UP, timeout=10))[1].strip().endswith("up")
@@ -107,7 +109,8 @@ class Local(_Base):
 
     async def run(self, script, *, data=None, timeout=120, sudo=False):
         proc = await asyncio.create_subprocess_exec(
-            "bash", "-c", script, cwd=self.dir, start_new_session=True, env={**os.environ, **QUIET, **self.env},
+            "bash", "-c", script, cwd=self.dir, start_new_session=True,
+            env={**os.environ, **QUIET, "FT_HISTORY": str(self.dir / ".ft-history"), **self.env},   # each project its own history
             stdin=asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         try:

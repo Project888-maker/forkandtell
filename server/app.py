@@ -44,9 +44,9 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool as _io
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from server import connectors, db, sandbox, verify
+from server import connectors, db, history, sandbox, verify
 
 load_dotenv()
 logger = logging.getLogger("forkandtell")
@@ -770,6 +770,7 @@ def _mended(chat: list[dict], see: bool = True) -> list[dict]:
     for at, message in enumerate(chat):
         message = dict(message)
         old = at < recent
+        message.pop("id", None)   # a restore's own name, for the page only
         if message.pop("ft", None) == "shots" and (at != newest or not see):
             # pictures are large: only the newest pair is sent again as pictures, and none to a model that cannot see
             message["content"] = ("(The pictures verify took at this point are not shown again.)" if see
@@ -832,7 +833,8 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
         # Its own shell, nothing to read from (a tool that asks a question gets no answer and gives up), stopped from the
         # inside when its time is up, and everything it prints kept in a file so output too long to show can still be read.
         code, out = await box.run(f"timeout -k 5 {limit} bash -c {shlex.quote(command)} < /dev/null > {LAST_OUTPUT} 2>&1; code=$?; "
-                                  f"cat {LAST_OUTPUT}; exit $code", timeout=limit + 15)
+                                  f"cat {LAST_OUTPUT}; {history.after('Bash: ' + command)}", timeout=limit + 15)
+        out, project["_snapshot"] = history.taken(out)
         shown = sandbox.clip(out) if out.strip() else "(no output)"
         if len(out) > sandbox.MAX_OUTPUT:
             shown += f"\n[output shortened; all of it is in {LAST_OUTPUT} until the next command: grep it, or read part of it with sed -n]"
@@ -852,7 +854,8 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
         if found != 1:
             return False, (f"The old text is not in {path}. Read the file and copy the text exactly, spaces included." if not found
                            else f"The old text occurs {found} times in {path}. Include more of the lines around it so it occurs once.")
-        code, out = await box.write(path, text.replace(old, new).encode())
+        code, out = await box.write(path, text.replace(old, new).encode(), history.after(f"Edit {path}"))
+        out, project["_snapshot"] = history.taken(out)
         project["dirty"] = True
         return code == 0, f"Changed {path}." if code == 0 else f"exit {code}\n{out[:500]}"
     if name in ("write_file", "read_file"):
@@ -879,7 +882,8 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
         content = args.get("content")
         if not isinstance(content, str):
             return False, "write_file needs the content."
-        code, out = await box.write(path, content.encode())
+        code, out = await box.write(path, content.encode(), history.after(f"Write {path}"))
+        out, project["_snapshot"] = history.taken(out)
         project["dirty"] = True
         return code == 0, f"Wrote {path} ({len(content.splitlines())} lines)." if code == 0 else f"exit {code}\n{out[:500]}"
     if name == "preview":
@@ -919,6 +923,14 @@ def _plain(reason: str) -> str:
     """An error's text, safe and short enough to show: no tokens, no long identifiers."""
     reason = re.sub(r"(eyJ[\w-]{10,}\.[\w.-]+|[A-Za-z0-9_-]{32,})", "…", reason)
     return re.sub(r"\s+", " ", reason).strip()[:400]
+
+
+def _args(call: dict) -> dict:
+    try:
+        found = json.loads(call["function"]["arguments"] or "{}")
+        return found if isinstance(found, dict) else {}
+    except ValueError:
+        return {}
 
 
 def _short(name: str, args: dict) -> str:
@@ -1062,7 +1074,10 @@ async def _agent(project: dict, served: str, headers):
                     result += ("\n\nDo not make this exact call again. Take a different approach, or finish and say plainly what does not work.")
                 result = connectors.redact(result, box.env)
                 chat.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-                yield _line(result={"id": call["id"], "ok": ok, "tail": result[-700:], "secs": round(time.time() - started)},
+                snapshot = project.pop("_snapshot", "")
+                if snapshot:   # this step changed files: its snapshot is what the Code tab shows, compares and goes back to
+                    project.setdefault("snapshots", {})[call["id"]] = snapshot
+                yield _line(result={"id": call["id"], "ok": ok, "tail": result[-700:], "secs": round(time.time() - started), "changed": bool(snapshot)},
                             **({"preview": project["preview"]} if call["name"] == "preview" and ok else {}))
                 shots = project.pop("_shots", None)
                 if shots:
@@ -1182,6 +1197,121 @@ async def app_wake(project_id: str, request: Request):
         await _io(_save, project)
     await box.close()
     return {"preview": box.address, "up": up}
+
+
+# ---------------------------------------------------------------- an app project's code
+
+async def _code(project_id: str, request: Request):
+    """The app project and its sandbox, for the routes that read its files. Returns (project, box) or an answer to send."""
+    if not _signed_in(request):
+        return _refused(), None
+    project = await _io(_app, project_id)
+    if not project:
+        return JSONResponse({"error": "not found"}, status_code=404), None
+    try:
+        box = await sandbox.open_sandbox(project["sandbox"], request.headers, _data())
+    except Exception as exc:
+        logger.error("the sandbox of %s could not be opened: %s", project_id, str(exc)[:400])
+        return JSONResponse({"error": f"The sandbox could not be started: {_plain(str(exc))[:200]}"}, status_code=502), None
+    return project, box
+
+
+@app.get("/api/apps/{project_id}/files")
+async def app_files(project_id: str, request: Request):
+    project, box = await _code(project_id, request)
+    if box is None:
+        return project
+    try:
+        found = await history.files(box)
+    finally:
+        await box.close()
+    if found is None:
+        return JSONResponse({"error": "This sandbox has no git, so its files cannot be listed here."}, status_code=501)
+    return {"files": found, "snapshots": project.get("snapshots") or {}}
+
+
+@app.get("/api/apps/{project_id}/file")
+async def app_file(project_id: str, path: str, request: Request):
+    project, box = await _code(project_id, request)
+    if box is None:
+        return project
+    inside = _inside(path)
+    try:
+        found = await history.read(box, inside) if inside else {"error": "That file is not there."}
+    finally:
+        await box.close()
+    if found.get("error"):
+        return JSONResponse(found, status_code=404)
+    found["text"] = connectors.redact(found["text"], connectors.environment(await _io(_connected), _secret()))
+    return found
+
+
+@app.get("/api/apps/{project_id}/diff")
+async def app_diff(project_id: str, step: str, request: Request):
+    project, box = await _code(project_id, request)
+    if box is None:
+        return project
+    snapshot = (project.get("snapshots") or {}).get(step) or ""
+    try:
+        text = await history.diff(box, snapshot) if history.NAME.match(snapshot) else ""
+    finally:
+        await box.close()
+    if not text:
+        return JSONResponse({"error": "That step changed no files."}, status_code=404)
+    return {"diff": connectors.redact(text, connectors.environment(await _io(_connected), _secret()))}
+
+
+@app.post("/api/apps/{project_id}/restore")
+async def app_restore(project_id: str, request: Request):
+    """Make the files as they were after a step. It is a step of its own: nothing that came after is deleted."""
+    project, box = await _code(project_id, request)
+    if box is None:
+        return project
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    step = str(body.get("step") or "") if isinstance(body, dict) else ""
+    snapshot = (project.get("snapshots") or {}).get(step) or ""
+    if not history.NAME.match(snapshot):
+        await box.close()
+        return JSONResponse({"error": "That step changed no files, so there is nothing to go back to."}, status_code=404)
+    pretty = {"write_file": "Write", "edit_file": "Edit", "bash": "Bash"}
+    what = next((f"{pretty.get(c['function']['name'], c['function']['name'])}({_short(c['function']['name'], _args(c))[:80]})" for m in project["chat"]
+                 for c in m.get("tool_calls") or [] if c["id"] == step), "an earlier step")
+    try:
+        ok, new = await history.restore(box, snapshot, f"Restore to: {what}")
+        if ok and project.get("serve"):   # the running app is brought back on the restored files
+            box.env = connectors.environment(await _io(_connected), _secret())
+            await box.serve(project["serve"], wait=25)
+    finally:
+        await box.close()
+    if not ok:
+        return JSONResponse({"error": "The files could not be restored."}, status_code=502)
+    restore_id = f"restore_{secrets.token_hex(4)}"
+    if new:
+        project.setdefault("snapshots", {})[restore_id] = new
+    project["chat"].append({"role": "user", "ft": "restore", "id": restore_id, "content":
+                            f"(A note from the tool, not the person: the person restored the project's files to how they were right after this step: "
+                            f"{what}. Changes made after it are undone in the files, though they remain in this conversation. Read a file before you edit it.)"})
+    project["dirty"], project["updated"] = True, int(time.time())
+    await _io(_save, project)
+    return {"ok": True, "what": what, "id": restore_id, "changed": bool(new)}
+
+
+@app.get("/api/apps/{project_id}/zip")
+async def app_zip(project_id: str, request: Request):
+    project, box = await _code(project_id, request)
+    if box is None:
+        return project
+    try:
+        made = await history.archive(box)
+    finally:
+        await box.close()
+    if isinstance(made, str):
+        return JSONResponse({"error": made}, status_code=409)
+    name = re.sub(r"[^a-z0-9]+", "-", (project.get("name") or "project").lower()).strip("-")[:40] or "project"
+    return Response(made, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}.zip"', "Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- connectors
