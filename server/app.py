@@ -46,7 +46,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool as _io
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 
-from server import connectors, db, sandbox
+from server import connectors, db, sandbox, verify
 
 load_dotenv()
 logger = logging.getLogger("forkandtell")
@@ -494,7 +494,7 @@ def _clean_versions(given) -> list[dict] | None:
 def _summary(project: dict) -> dict:
     versions = project.get("versions") or []
     if project.get("kind") == "app":
-        asked = [m["content"] for m in project.get("chat") or [] if m.get("role") == "user" and isinstance(m.get("content"), str)]
+        asked = [m["content"] for m in project.get("chat") or [] if m.get("role") == "user" and isinstance(m.get("content"), str) and not m.get("ft")]
         return {"id": project["id"], "kind": "app", "name": project.get("name") or "Untitled", "updated": project.get("updated", 0),
                 "versions": len(asked), "model": _LABELS.get(project.get("model") or "", ""), "first": (asked[0] if asked else "")[:200],
                 "published": False, "live": "", "fork_of": ""}
@@ -630,6 +630,7 @@ Tools:
 - write_file: create or replace one file with its whole content. Write real, complete files; several small files beat one huge one, and no file should pass about 400 lines.
 - edit_file: replace one exact piece of a file with new text. Use it for changes to a file that exists; rewrite a whole file only when most of it changes.
 - read_file: read a file, with line numbers. Long files come in parts: pass offset to continue. Read a file before you edit it unless you wrote it in this conversation.
+- verify: open the running app in a real browser and see it: a picture at desktop size and one at phone size, the console's errors and warnings, failed requests and the title. The first use in a project takes a few minutes while the browser is set up.
 - preview: start the app's server in the background and get the address the person sees it at. The server must listen on port {sandbox.PORT} on 0.0.0.0. Calling it again restarts it with the new command.
 
 How to work:
@@ -643,7 +644,8 @@ How to work:
 - Do several independent things in one answer: write all the files of a step with several write_file calls at once rather than one per answer.
 - Check the [exit code: N] marker on every bash result. When it is not 0, read the output and fix the cause before moving on. Do not repeat a failing command unchanged.
 - Before a delete or a move, be sure of the exact path; never run one on a path built from a variable you have not checked.
-- Before you say the work is done, have evidence that it is: the server answers, and the feature you were asked for is in the page or the API.
+- Before you say the work is done, look at it. After your last change, call verify and study both pictures: is the layout what was asked for, is anything cut off, overlapping, unstyled or empty, does the phone picture work as a phone screen? Fix what is wrong and verify again. You may not say a build is finished until verify reports no console errors and you have looked at both pictures. If something cannot be fixed, or verify cannot run, say exactly what is still broken or unchecked, in your final message. Claim only what you checked: verify shows the page as it loads, not what happens after a click, so do not say an interaction works unless you tested it.
+- Before you say the work is done, also have evidence the server side works: the API routes you added answer.
 
 Quality bar: this should look and feel like a finished product made by a careful designer, not a demo. Pick a typeface pairing, a neutral scale and one accent before writing markup; use real icons, never emoji as decoration; clear type scale, consistent spacing, hover, focus and pressed states; realistic sample content, never lorem ipsum or an empty shell. It must work on a phone and on a wide screen.
 
@@ -660,6 +662,9 @@ TOOLS = [{"type": "function", "function": {"name": name, "description": does, "p
         ("read_file", "Read a file, with line numbers, up to 800 lines at a time.",
          {"path": "Path inside the project folder.", "offset": "Optional: the line to start from, counting from 1."}),
         ("preview", f"Start (or restart) the app's server in the background. It must listen on port {sandbox.PORT}.", {"command": "The command that starts the server."}),
+        ("verify", "Look at the running app in a real browser, at desktop and at phone size. You get a picture of each, the console's "
+                   "errors and warnings, the requests that failed and the page's title. The app must be running (preview) first.",
+         {"path": "Optional: the page to open, like /settings. Without it, the front page."}),
     )]
 
 
@@ -727,7 +732,7 @@ def _view(project: dict) -> list[dict]:
     """What the model is sent: the notes on the part that was put away, if any, then everything after it."""
     memo = project.get("memo") or {}
     upto = min(int(memo.get("upto") or 0), len(project["chat"]))
-    rest = _mended(project["chat"][upto:])
+    rest = _mended(project["chat"][upto:], project.get("model") not in NO_VISION)
     if not memo.get("notes"):
         return rest
     return [{"role": "user", "content": "These are your own notes on the earlier part of this conversation, which was put away to save room. "
@@ -757,13 +762,18 @@ async def _put_away(project: dict, served: str) -> bool:
     return True
 
 
-def _mended(chat: list[dict]) -> list[dict]:
+def _mended(chat: list[dict], see: bool = True) -> list[dict]:
     """The conversation as it is sent to a model: everything but the last stretch has its long outputs
     and file contents shortened, so a long project still fits."""
     out, recent = [], max(0, len(chat) - 16)
+    newest = max((at for at, m in enumerate(chat) if m.get("ft") == "shots"), default=-1)
     for at, message in enumerate(chat):
         message = dict(message)
         old = at < recent
+        if message.pop("ft", None) == "shots" and (at != newest or not see):
+            # pictures are large: only the newest pair is sent again as pictures, and none to a model that cannot see
+            message["content"] = ("(The pictures verify took at this point are not shown again.)" if see
+                                  else "(verify took pictures here, but this model cannot look at pictures. Go by the report above.)")
         if message["role"] == "tool" and old and len(message.get("content") or "") > 600:
             message["content"] = message["content"][:300] + "\n… shortened …\n" + message["content"][-200:]
         if message["role"] == "assistant" and message.get("tool_calls"):
@@ -843,6 +853,7 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
             return False, (f"The old text is not in {path}. Read the file and copy the text exactly, spaces included." if not found
                            else f"The old text occurs {found} times in {path}. Include more of the lines around it so it occurs once.")
         code, out = await box.write(path, text.replace(old, new).encode())
+        project["dirty"] = True
         return code == 0, f"Changed {path}." if code == 0 else f"exit {code}\n{out[:500]}"
     if name in ("write_file", "read_file"):
         path = _inside(args.get("path"))
@@ -869,6 +880,7 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
         if not isinstance(content, str):
             return False, "write_file needs the content."
         code, out = await box.write(path, content.encode())
+        project["dirty"] = True
         return code == 0, f"Wrote {path} ({len(content.splitlines())} lines)." if code == 0 else f"exit {code}\n{out[:500]}"
     if name == "preview":
         command = args.get("command")
@@ -882,6 +894,24 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
         if up:
             return True, f"The app is up on port {sandbox.PORT}. The person sees it at {box.address}\nServer log:\n{log}"
         return False, f"Nothing answered on port {sandbox.PORT} after 40 seconds. Server log:\n{log}"
+    if name == "verify":
+        if project.get("verify_off"):
+            return False, (f"verify cannot run in this sandbox ({project['verify_off']}). Check what you can with curl, and say in your final "
+                           "message that the app has not been looked at in a browser.")
+        if not project.get("serve") or not await box.up():
+            return False, f"Nothing is answering on port {sandbox.PORT}. Start the app with preview, then verify."
+        seen = await verify.look(box, str(args.get("path") or "/")[:200], left)
+        if seen["unavailable"]:
+            project["verify_off"] = seen["unavailable"][:300]
+            logger.warning("verify cannot run for %s: %s", project["id"], seen["unavailable"][:300])
+            return False, (f"verify cannot run in this sandbox: {seen['unavailable']}. Check what you can with curl, and say in your final "
+                           "message that the app has not been looked at in a browser.")
+        project["_shots"] = seen["shots"]
+        project["dirty"] = False
+        project["verified"] = {"at": int(time.time()), "errors": seen["errors"], "title": seen.get("title") or ""}
+        tail = ("\nBoth pictures follow in the next message: desktop first, then phone. Look at them before you go on." if seen["shots"]
+                else "\nNo picture could be taken.")
+        return seen["errors"] == 0 and bool(seen["shots"]), seen["text"] + tail
     return False, f"There is no tool called {name}."
 
 
@@ -921,7 +951,7 @@ async def _agent(project: dict, served: str, headers):
             yield _line(error="sandbox", why=_plain(str(exc)))
             return
         pictures = project.pop("_pictures", [])
-        last_call, repeats, stood_in = None, 0, False
+        last_call, repeats, stood_in, reminded = None, 0, False, False
         for round_no in range(AGENT_ROUNDS):
             if time.time() - began > AGENT_SECONDS:
                 yield _line(done=True, more=True)
@@ -987,12 +1017,20 @@ async def _agent(project: dict, served: str, headers):
             if ordered:
                 message["tool_calls"] = [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in ordered]
             chat.append(message)
+            if (not ordered and project.get("serve") and project.get("dirty") and not project.get("verify_off") and not reminded):
+                # It says it is done, but has not looked at the app since it last changed it: not yet.
+                reminded = True
+                chat.append({"role": "user", "ft": "note", "content": "(A note from the tool, not the person: you changed files after you last looked at the "
+                             "app. Call verify now, study both pictures, and fix what is wrong. Only then say what you built, or exactly what is still broken.)"})
+                yield _line(note="Not finished yet: it has not looked at its work")
+                continue
             if not ordered:
                 await box.stay(sandbox.LINGER_SECONDS)   # the work is done: the sandbox stays up for the person to look at it
                 project["updated"] = int(time.time())
                 await _io(_save, project)
                 yield _line(done=True, more=False, preview=project.get("preview") or "")
                 return
+            taken, pause = None, False
             for call in ordered:
                 try:
                     args = json.loads(call["args"] or "{}")
@@ -1009,6 +1047,8 @@ async def _agent(project: dict, served: str, headers):
                 else:
                     try:
                         ok, result = await _do(box, project, call["name"], args, REQUEST_SECONDS - (time.time() - began))
+                    except verify.NotYet:   # setting up the browser needs more time than this request has left
+                        ok, result, pause = False, "The browser is not set up yet and this step ran out of time. Call verify again now.", True
                     except Exception as exc:
                         logger.warning("tool %s failed in %s: %s", call["name"], project["id"], str(exc)[:300])
                         ok, result = False, f"The sandbox could not do that: {str(exc)[:300]}"
@@ -1024,8 +1064,19 @@ async def _agent(project: dict, served: str, headers):
                 chat.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 yield _line(result={"id": call["id"], "ok": ok, "tail": result[-700:], "secs": round(time.time() - started)},
                             **({"preview": project["preview"]} if call["name"] == "preview" and ok else {}))
+                shots = project.pop("_shots", None)
+                if shots:
+                    taken = shots
+                    yield _line(shots={"id": call["id"], **shots})
+            if taken:   # what verify saw, handed to the model as pictures (a tool's result can only be text)
+                chat.append({"role": "user", "ft": "shots", "content": [
+                    {"type": "text", "text": "(From verify, not the person: the app at desktop size, then at phone size.)"}]
+                    + [{"type": "image_url", "image_url": {"url": taken[name]}} for name in ("desktop", "phone") if name in taken]})
             project["updated"] = int(time.time())
             await _io(_save, project)
+            if pause:
+                yield _line(done=True, more=True)
+                return
         yield _line(done=True, more=True)
     except db.StorageError as exc:   # nothing more can be kept: stop here and say so, rather than work on and lose it
         yield _line(error="storage", why=str(exc))

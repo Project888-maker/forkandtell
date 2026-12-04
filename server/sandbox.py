@@ -73,7 +73,7 @@ class _Base:
         """Let go of the connection to the sandbox service. The sandbox itself carries on."""
     env: dict[str, str] = {}   # the connected services' secrets, given to every command
 
-    async def run(self, script: str, *, data: bytes | None = None, timeout: float = 120) -> tuple[int, str]:
+    async def run(self, script: str, *, data: bytes | None = None, timeout: float = 120, sudo: bool = False) -> tuple[int, str]:
         raise NotImplementedError
 
     async def write(self, path: str, data: bytes) -> tuple[int, str]:
@@ -105,7 +105,7 @@ class Local(_Base):
         self.dir.mkdir(parents=True, exist_ok=True)
         self.address = f"http://127.0.0.1:{PORT}"
 
-    async def run(self, script, *, data=None, timeout=120):
+    async def run(self, script, *, data=None, timeout=120, sudo=False):
         proc = await asyncio.create_subprocess_exec(
             "bash", "-c", script, cwd=self.dir, start_new_session=True, env={**os.environ, **QUIET, **self.env},
             stdin=asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL,
@@ -127,10 +127,10 @@ class Vercel(_Base):
         route = next((r for r in box.routes if r.port == PORT), None)
         self.address = (route.url if route else "") or ""
 
-    async def run(self, script, *, data=None, timeout=120):
+    async def run(self, script, *, data=None, timeout=120, sudo=False):
         try:  # the service is asked to stop the command in time, and this end stops waiting a little after, whatever the service does
             done = await asyncio.wait_for(self.box.run_command(
-                "bash", ["-c", f"exec 2>&1\n{script}"], capture_output=True, kill_after=timeout, env={**QUIET, **self.env},
+                "bash", ["-c", f"exec 2>&1\n{script}"], capture_output=True, kill_after=timeout, env={**QUIET, **self.env}, sudo=sudo,
                 **({"input": data} if data is not None else {})), timeout + 20)
         except asyncio.TimeoutError:
             return 124, f"The command was stopped after {int(timeout)} seconds."

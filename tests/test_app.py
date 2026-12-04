@@ -734,3 +734,81 @@ def test_a_preview_never_changes_the_database_it_shares_with_the_live_site(monke
         conn.execute("INSERT INTO ft_migrations (version, name) VALUES (%s, 'put back')", (ft.db.MIGRATIONS[-1][0],))
     ft.db.reset()
     ft.db.connect().close()                       # a preview whose database is already up to date works as usual
+
+
+# ---------------------------------------------------------------- the agent looks at its work
+
+import shutil
+import subprocess
+
+has_browser = bool(shutil.which("node")) and subprocess.run(
+    ["node", "-e", "require('playwright').chromium.launch({args:['--no-sandbox']}).then(b=>b.close())"], capture_output=True).returncode == 0
+needs_browser = pytest.mark.skipif(not has_browser, reason="no Playwright browser on this machine")
+SERVE = "python3 -m http.server 3000 --bind 0.0.0.0"
+
+
+@needs_browser
+def test_verify_shows_the_agent_its_app_and_it_cannot_finish_unseen(signed_in, monkeypatch, tmp_path):
+    monkeypatch.setenv("SANDBOX", "local")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    page = "<!doctype html><title>Seen</title><h1>Hello</h1><script>console.error('boom from the page'); fetch('/missing.json')</script>"
+    seen, deltas = _scripted(
+        [("tool", "verify", {})],                                                # nothing is running yet
+        [("tool", "write_file", {"path": "index.html", "content": page}), ("tool", "preview", {"command": SERVE})],
+        [("t", "All done.")],                                                    # says so without looking: not accepted
+        [("tool", "verify", {})],
+        [("tool", "edit_file", {"path": "index.html", "old": "console.error('boom from the page'); fetch('/missing.json')", "new": ""})],
+        [("tool", "verify", {"path": "/index.html"})],
+        [("t", "Built and checked.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    try:
+        events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "text": "A page"}))
+    finally:
+        subprocess.run(["pkill", "-f", "http.server 3000"])
+    results = [e["result"] for e in events if "result" in e]
+    assert not results[0]["ok"] and "Start the app with preview" in results[0]["tail"]
+    assert any("has not looked at its work" in e.get("note", "") for e in events)
+    first, second = [r for r in results if "Looked at" in r["tail"] or "Console errors" in r["tail"]]
+    assert not first["ok"] and second["ok"]
+    report = next(m["content"] for m in seen[4] if m["role"] == "tool" and "Looked at / in a browser" in m["content"])
+    assert "Title: Seen" in report and "Console errors: 2" not in report and "boom from the page" in report and "404 GET" in report
+    shots = [e["shots"] for e in events if "shots" in e]
+    assert len(shots) == 2 and all(s["desktop"].startswith("data:image/jpeg;base64,") and s["phone"].startswith("data:image/jpeg") for s in shots)
+    # the model is handed the newest pictures as pictures, once; the older pair is only mentioned
+    last = seen[-1]
+    pictures = [m for m in last if isinstance(m.get("content"), list)]
+    assert len(pictures) == 1 and len([c for c in pictures[0]["content"] if c["type"] == "image_url"]) == 2 and "ft" not in pictures[0]
+    assert sum("not shown again" in str(m.get("content")) for m in last) == 1
+    assert events[-1]["done"] and "".join(e.get("t", "") for e in events).endswith("Built and checked.")
+    kept = signed_in.get(f"/api/projects/{made['id']}").json()
+    assert kept["verified"]["errors"] == 0 and kept["verified"]["title"] == "Seen" and kept["dirty"] is False and "_shots" not in kept
+    assert signed_in.get("/api/projects").json()["projects"][0]["versions"] == 1      # pictures and notes are not counted as prompts
+
+
+def test_a_model_that_cannot_see_is_told_so_instead_of_sent_pictures():
+    chat = [{"role": "user", "content": "go"}, {"role": "user", "ft": "shots", "content": [
+        {"type": "text", "text": "x"}, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}}]}]
+    assert "cannot look at pictures" in ft._mended(chat, see=False)[1]["content"] and "ft" not in ft._mended(chat, see=False)[1]
+    assert isinstance(ft._mended(chat)[1]["content"], list)
+
+
+def test_a_sandbox_with_no_browser_says_so_once_and_does_not_block_the_work(signed_in, monkeypatch):
+    monkeypatch.setenv("SANDBOX", "local")
+
+    async def no_browser(box, left):
+        return "a browser could not be started here: libnss3.so is missing"
+
+    monkeypatch.setattr(ft.verify, "ready", no_browser)
+    seen, deltas = _scripted([("tool", "write_file", {"path": "index.html", "content": "<h1>x</h1>"}), ("tool", "preview", {"command": SERVE})],
+                             [("tool", "verify", {})], [("tool", "verify", {})], [("t", "Built; not looked at in a browser.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    try:
+        events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "text": "A page"}))
+    finally:
+        subprocess.run(["pkill", "-f", "http.server 3000"])
+    tails = [e["result"]["tail"] for e in events if "result" in e]
+    assert "libnss3.so is missing" in tails[2] and "has not been looked at in a browser" in tails[2] and "verify cannot run in this sandbox (" in tails[3]
+    assert events[-1]["done"] and not any("has not looked" in e.get("note", "") for e in events)
