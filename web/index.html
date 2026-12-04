@@ -118,6 +118,19 @@ select { height: 28px; border-radius: 6px; border: 1px solid var(--line); backgr
 .log li.say { min-width: 0; padding-left: 0; color: var(--ink); white-space: pre-wrap; margin: 4px 0 } .log li.say::before { content: none }
 .log li pre { margin: 3px 0 2px; padding: 7px 9px; border-radius: 6px; background: var(--raise); color: var(--dim); font: 400 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow: auto }
 .shots { margin: 2px 0 4px 20px; border: 1px solid var(--line); border-radius: 8px } .shots summary { padding: 6px 10px; cursor: pointer; color: var(--dim); font-size: 12.5px }
+.files { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(150px, 230px) minmax(0, 1fr); background: var(--panel); font: 400 12.5px/1.65 var(--mono) }
+.tree { overflow: auto; border-right: 1px solid var(--line); padding: 8px 0 30px } .tree button { display: block; width: 100%; text-align: left; padding: 1px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim) }
+.tree button:hover { color: var(--ink); background: var(--raise) } .tree button[aria-current="true"] { color: var(--ink); background: var(--raise) } .tree .dir { padding: 1px 10px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.viewer { display: flex; flex-direction: column; min-width: 0; min-height: 0 } .vhead { flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line); color: var(--dim); min-height: 37px }
+.vhead b { color: var(--ink); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 } .vhead span { color: var(--faint); white-space: nowrap } .vhead .btn { margin-left: auto; height: 24px; padding: 0 8px; font: 500 11.5px/1 var(--mono) }
+.vbody { flex: 1; overflow: auto; display: grid; grid-template-columns: auto minmax(min-content, 1fr); align-content: start; padding: 8px 0 40px; tab-size: 2 }
+.vbody .nums { text-align: right; padding: 0 12px 0 14px; color: var(--faint); user-select: none; white-space: pre } .vbody pre { margin: 0; padding-right: 14px; white-space: pre; font: inherit; color: var(--ink) }
+.vbody .blank { grid-column: 1 / -1 } .vbody .dl { grid-column: 1 / -1; padding: 0 14px; white-space: pre-wrap; overflow-wrap: anywhere } .dl.add { background: rgba(46, 160, 67, .16) } .dl.del { background: rgba(248, 81, 73, .16) } .dl.hunk { color: var(--accent) } .dl.meta { color: var(--faint) }
+.hljs-comment, .hljs-quote { color: var(--faint); font-style: italic } .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-built_in, .hljs-type { color: var(--accent) }
+.hljs-string, .hljs-attr, .hljs-regexp, .hljs-template-string, .hljs-addition { color: var(--ok) } .hljs-number, .hljs-symbol, .hljs-bullet, .hljs-variable.constant_ { color: var(--warn) }
+.hljs-title, .hljs-section, .hljs-name, .hljs-selector-id, .hljs-selector-class, .hljs-attribute { color: var(--ink); font-weight: 500 } .hljs-deletion { color: var(--err) }
+.log li.diffs { cursor: pointer } .log li.diffs:hover b { text-decoration: underline } .log li.diffs::after { content: " ±"; color: var(--faint) }
+@media (max-width: 900px) { .files { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(60px, 30%) minmax(0, 1fr) } .tree { border-right: 0; border-bottom: 1px solid var(--line) } }
 .shots { max-width: calc(100% - 20px); overflow: hidden } .shots div { display: grid; grid-template-columns: minmax(0, 3.3fr) minmax(0, 1fr); gap: 10px; padding: 0 10px 10px; align-items: start }
 .shots img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff }
 .mode { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; width: max-content }
@@ -187,6 +200,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
 .switch button { flex: 1; font: 500 12px/1 var(--mono); color: var(--faint); border-bottom: 2px solid transparent; margin-bottom: -1px } .switch button[aria-pressed="true"] { color: var(--ink); border-color: var(--accent) }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }
 </style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
 </head>
 <body>
 <aside class="side" id="side">
@@ -246,11 +260,13 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
           <div class="tabs">
             <button type="button" data-tab="preview" aria-pressed="true">Preview</button>
             <button type="button" data-tab="code" aria-pressed="false">index.html</button>
+            <button type="button" data-tab="files" aria-pressed="false" hidden>Code</button>
             <span class="sep"></span>
             <button type="button" data-size="desktop" aria-pressed="true">Desktop</button>
             <button type="button" data-size="phone" aria-pressed="false">Phone</button>
             <span class="meta" id="vnote"></span>
             <div class="grow"></div>
+            <a id="zip" hidden>Download zip</a>
             <a id="openurl" target="_blank" rel="noopener" hidden>Open ↗</a>
             <button type="button" id="copy">Copy</button>
             <button type="button" id="reload">Reload</button>
@@ -259,6 +275,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
             <iframe id="frame" title="The build" sandbox="allow-scripts allow-forms"></iframe>
             <iframe id="appframe" title="The app" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" hidden></iframe>
             <div class="blank" id="nopreview" hidden></div>
+            <div class="files" id="files" hidden><div class="tree" id="tree"></div><div class="viewer"><div class="vhead" id="vhead"></div><div class="vbody" id="vbody"></div></div></div>
             <div class="code" id="code" hidden></div>
           </div>
         </div>
@@ -383,15 +400,19 @@ Quality bar: this should look and feel like a finished product made by a careful
   addEventListener('message', (e) => { if (e.source !== frame.contentWindow || !e.data || e.data.ft !== 'error') return; if (S.onError) S.onError(String(e.data.m || 'unknown error')); });
   function paintStage() {
     const v = shown(), n = S.project ? S.project.versions.length : 0, app = isApp(S.project), up = app && S.project.up && !!S.project.preview;
-    document.querySelector('[data-tab="code"]').hidden = app; $('copy').textContent = app ? 'Copy link' : 'Copy'; $('appframe').hidden = !up; $('nopreview').hidden = !app || up; $('openurl').hidden = !up;
-    if (app) { $('vnote').textContent = up ? S.project.preview.replace(/^https?:\/\//, '') : ''; codeEl.hidden = true; frame.hidden = true; $('openurl').href = up ? S.project.preview : '#';
+    const inFiles = app && S.tab === 'files';
+    document.querySelector('[data-tab="code"]').hidden = app; document.querySelector('[data-tab="files"]').hidden = !app || !S.project.id; $('copy').textContent = app ? 'Copy link' : 'Copy';
+    $('appframe').hidden = !up || inFiles; $('nopreview').hidden = !app || up || inFiles; $('openurl').hidden = !up || inFiles; $('files').hidden = !inFiles;
+    $('zip').hidden = !inFiles; $('copy').hidden = inFiles; $('reload').hidden = inFiles; document.querySelectorAll('[data-size]').forEach((b) => { b.hidden = inFiles; }); document.querySelector('.tabs .sep').hidden = inFiles;
+    if (app) { document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tab === S.tab)); if (inFiles) { $('zip').href = `api/apps/${S.project.id}/zip`; $('vnote').textContent = ''; codeEl.hidden = true; frame.hidden = true; return; }
+      $('vnote').textContent = up ? S.project.preview.replace(/^https?:\/\//, '') : ''; codeEl.hidden = true; frame.hidden = true; $('openurl').href = up ? S.project.preview : '#';
       $('nopreview').textContent = S.project.waking ? 'Waking the sandbox…' : 'No preview yet.\nIt appears here when the agent starts the app.';
       if (up && $('appframe').dataset.url !== S.project.preview) { $('appframe').dataset.url = S.project.preview; $('appframe').src = S.project.preview; } return; }
     $('vnote').textContent = !v ? '' : `v${S.viewing >= 0 ? S.viewing + 1 : n} of ${n} · ${lines(v.code)} lines`;
     codeEl.hidden = S.tab !== 'code'; frame.hidden = S.tab === 'code';
     document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tab === S.tab));
   }
-  document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { S.tab = b.dataset.tab; paintStage(); }; });
+  document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { S.tab = b.dataset.tab; paintStage(); if (S.tab === 'files') loadFiles(); }; });
   document.querySelectorAll('[data-size]').forEach((b) => { b.onclick = () => { $('canvas').classList.toggle('phone', b.dataset.size === 'phone'); document.querySelectorAll('[data-size]').forEach((x) => x.setAttribute('aria-pressed', x === b)); }; });
   function pane(p) { $('work').dataset.pane = p; document.querySelectorAll('.switch button').forEach((x) => x.setAttribute('aria-pressed', x.dataset.pane === p)); }
   document.querySelectorAll('.switch button').forEach((b) => { b.onclick = () => pane(b.dataset.pane); });
@@ -564,14 +585,15 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   const brief = (a) => String(a.command || a.path || '').replace(/\s+/g, ' ').slice(0, 160);
   const picsOf = (m) => { const u = (Array.isArray(m.content) ? m.content : []).filter((c) => c.type === 'image_url').map((c) => c.image_url.url); return { desktop: u[0], phone: u[1] }; };
   // A saved conversation, drawn the way it looked while it happened.
-  function chatEls(chat) {
-    const els = [], byId = {}; let log = null;
+  function chatEls(chat, snaps) {
+    const els = [], byId = {}; let log = null; snaps = snaps || {};
     chat.forEach((m) => {
       if (m.role === 'user' && m.ft === 'shots') { if (log) { const li = el('li', 'say'); li.appendChild(shotsEl(picsOf(m))); log.appendChild(li); } }
+      else if (m.role === 'user' && m.ft === 'restore') { if (log) log.appendChild(restoredEl(m.id, (String(m.content).match(/right after this step: (.*?)\. Changes made/) || [])[1] || 'an earlier step', snaps[m.id])); }
       else if (m.role === 'user' && (m.ft === 'note' || typeof m.content === 'string' && m.content.startsWith('(A note from the tool'))) { /* the tool's own reminders are not part of the transcript */ }
       else if (m.role === 'user') { const turn = el('div', 'turn'); log = el('ol', 'log'); turn.append(el('div', 'you', String(m.content).replace(/\n\n\(Attached, saved in the uploads folder: [^)]*\)$/, '')), log); els.push(turn); }
       else if (m.role === 'assistant' && log) { if (m.content) log.appendChild(el('li', 'say', m.content));
-        (m.tool_calls || []).forEach((c) => { let a = {}; try { a = JSON.parse(c.function.arguments); } catch (e) {} const li = tool(el('li', 'done'), TOOL[c.function.name] || c.function.name, brief(a)); log.appendChild(li); byId[c.id] = li; }); }
+        (m.tool_calls || []).forEach((c) => { let a = {}; try { a = JSON.parse(c.function.arguments); } catch (e) {} const li = tool(el('li', 'done'), TOOL[c.function.name] || c.function.name, brief(a)); log.appendChild(li); byId[c.id] = li; if (snaps[c.id]) diffs(li, c.id, `${TOOL[c.function.name] || c.function.name}(${brief(a)})`); }); }
       else if (m.role === 'tool' && byId[m.tool_call_id] && /^(exit [1-9]|Nothing answered|The sandbox could not|Your call was cut off|This was interrupted|The old text|Nothing is answering|verify cannot run|Console errors: [1-9])/.test(m.content || '')) byId[m.tool_call_id].className = 'warn';
     });
     return els;
@@ -593,8 +615,8 @@ Only name programs you are confident exist and are widely used. Prefer free ones
         else if (m.t) { fresh(); ui.think = ''; if (!ui.say) ui.say = logLine(log, '', 'say'); ui.say.textContent += m.t; $('thread').scrollTop = $('thread').scrollHeight; }
         else if (m.calling) { fresh(); ui.say = null; ui.think = ''; const c = m.calling; if (!ui.cur[c.i]) { ui.cur[c.i] = logLine(log, '', 'now'); ui.order.push(c.i); }
           tool(ui.cur[c.i], TOOL[c.name] || c.name || '…', '', c.name === 'write_file' && c.n > 400 ? `${(c.n / 1000).toFixed(1)}k characters` : ''); }
-        else if (m.call) { const li = ui.cur[ui.order[ui.next++]] || logLine(log, '', 'now'); tool(li, TOOL[m.call.name] || m.call.name, m.call.arg); ui.byId[m.call.id] = li; li.dataset.tool = m.call.name; }
-        else if (m.result) { const li = ui.byId[m.result.id]; ui.closed = true; if (li) { li.className = m.result.ok ? 'done' : 'warn'; if (m.result.secs >= 3) li.append(el('span', 'arg', ` ${m.result.secs}s`)); if (!m.result.ok) li.appendChild(el('pre', '', String(m.result.tail).slice(-500))); }
+        else if (m.call) { const li = ui.cur[ui.order[ui.next++]] || logLine(log, '', 'now'); tool(li, TOOL[m.call.name] || m.call.name, m.call.arg); ui.byId[m.call.id] = li; li.dataset.tool = m.call.name; li.dataset.what = `${TOOL[m.call.name] || m.call.name}(${m.call.arg})`; }
+        else if (m.result) { const li = ui.byId[m.result.id]; ui.closed = true; if (li) { li.className = m.result.ok ? 'done' : 'warn'; if (m.result.changed) { (p.snapshots = p.snapshots || {})[m.result.id] = true; diffs(li, m.result.id, li.dataset.what || 'this step'); p.filesStale = true; } if (m.result.secs >= 3) li.append(el('span', 'arg', ` ${m.result.secs}s`)); if (!m.result.ok) li.appendChild(el('pre', '', String(m.result.tail).slice(-500))); }
           if (m.preview) { p.preview = m.preview; p.up = true; p.serve = p.serve || 'started'; $('appframe').dataset.url = ''; paintStage(); pane('preview'); } }
         else if (m.shots) { const li = ui.byId[m.shots.id], box = el('li', 'say'); box.appendChild(shotsEl(m.shots)); if (li) li.after(box); else log.appendChild(box); }
         else if (m.error) { if (ui.wait) { ui.wait.className = 'warn'; ui.wait = null; } throw { code: String(m.error), why: m.why ? String(m.why) : '' }; }
@@ -632,6 +654,65 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === S.mode));
     $('idea').placeholder = S.mode === 'app' ? 'A notes app with a real server that keeps the notes' : 'A habit tracker for three daily habits, with streaks'; }
   document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
+
+  // ---------------------------------------------------------------- an app project's code
+  const LANG = { js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', json: 'json', html: 'xml', htm: 'xml', svg: 'xml', xml: 'xml', vue: 'xml',
+    css: 'css', scss: 'scss', md: 'markdown', py: 'python', sh: 'bash', yml: 'yaml', yaml: 'yaml', sql: 'sql', go: 'go', rs: 'rust', java: 'java', rb: 'ruby', php: 'php', toml: 'ini', ini: 'ini' };
+  const kb = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+  // A step that changed files: pressing it shows what it changed.
+  function diffs(li, id, what) { li.classList.add('diffs'); li.title = 'Show what this step changed'; li.onclick = (e) => { if (e.target.closest('pre, details')) return; showDiff(id, what); }; }
+  function restoredEl(id, what, snap) { const li = tool(el('li', 'done'), 'Restore', '', `files to how they were after ${what}`); if (snap && id) diffs(li, id, `the restore to ${what}`); return li; }
+  function vhead(title, note, button) { const h = $('vhead'); h.textContent = ''; h.append(el('b', '', title)); if (note) h.append(el('span', '', note)); if (button) h.append(button); }
+  function paintTree() {
+    const p = S.project, box = $('tree'); box.textContent = ''; if (!p || !p.files) return;
+    if (!p.files.length) { box.appendChild(el('div', 'dir', 'No files yet.')); return; }
+    let shown = [];
+    p.files.forEach((f) => { const parts = f.path.split('/'), dirs = parts.slice(0, -1);
+      dirs.forEach((d, i) => { if (shown[i] !== d || shown.slice(0, i).join('/') !== dirs.slice(0, i).join('/')) { const row = el('div', 'dir', `${d}/`); row.style.paddingLeft = `${10 + i * 12}px`; box.appendChild(row); shown = dirs.slice(0, i + 1); } });
+      shown = dirs.slice(); const b = el('button', '', parts[parts.length - 1]); b.type = 'button'; b.style.paddingLeft = `${10 + dirs.length * 12}px`; b.title = `${f.path} · ${kb(f.size)}`; b.setAttribute('aria-current', p.openFile === f.path); b.onclick = () => openFile(f.path); box.appendChild(b); });
+  }
+  async function loadFiles(force) {
+    const p = S.project; if (!isApp(p) || !p.id) return; if (p.files && !p.filesStale && !force) return paintTree();
+    if (!p.files) { $('tree').textContent = ''; $('tree').appendChild(el('div', 'dir', 'Reading the files…')); vhead('Code', ''); $('vbody').textContent = ''; }
+    try { const r = await api(`apps/${p.id}/files`); if (S.project !== p) return; p.files = r.files; p.snapshots = r.snapshots; p.filesStale = false; paintTree();
+      const first = p.openFile && r.files.some((f) => f.path === p.openFile) ? p.openFile : (r.files.find((f) => /^(src\/)?(App|main|index|server|app)\.[a-z]+$/.test(f.path)) || r.files[0] || {}).path;
+      if (first && !p.showingDiff) openFile(first); }
+    catch (e) { $('tree').textContent = ''; $('tree').appendChild(el('div', 'dir', e.message)); }
+  }
+  function paintText(text, lang) {
+    const body = $('vbody'); body.textContent = ''; const rows = text.replace(/\n$/, '').split('\n'), nums = el('div', 'nums', rows.map((_, i) => i + 1).join('\n')), pre = el('pre'), code = el('code');
+    const known = lang && window.hljs && window.hljs.getLanguage(lang);
+    if (known && text.length < 200000) { try { code.innerHTML = window.hljs.highlight(text.replace(/\n$/, ''), { language: lang, ignoreIllegals: true }).value; } catch (e) { code.textContent = text; } } else code.textContent = text.replace(/\n$/, '');
+    pre.appendChild(code); body.append(nums, pre); body.scrollTop = 0;
+  }
+  async function openFile(path) {
+    const p = S.project; if (!isApp(p)) return; p.openFile = path; p.showingDiff = false; paintTree(); vhead(path, 'opening…');
+    try { const f = await api(`apps/${p.id}/file?path=${encodeURIComponent(path)}`); if (S.project !== p || p.openFile !== path) return;
+      vhead(path, `${kb(f.size)}${f.cut ? ' · the first part' : ''}`);
+      if (f.binary) { $('vbody').textContent = ''; $('vbody').appendChild(el('div', 'blank', 'This is not a text file.')); } else paintText(f.text, LANG[(path.split('.').pop() || '').toLowerCase()]); }
+    catch (e) { vhead(path, ''); $('vbody').textContent = ''; $('vbody').appendChild(el('div', 'blank', e.message)); }
+  }
+  async function showDiff(id, what) {
+    const p = S.project; if (!isApp(p) || !p.id) return; S.tab = 'files'; p.showingDiff = true; paintStage(); pane('preview'); loadFiles(); vhead(`What changed in ${what}`, 'reading…'); $('vbody').textContent = '';
+    try { const r = await api(`apps/${p.id}/diff?step=${encodeURIComponent(id)}`); if (S.project !== p) return;
+      const back = el('button', 'btn', 'Restore to this step'); back.type = 'button'; back.title = 'Make the files as they were right after this step. Nothing later is deleted.'; back.onclick = () => restoreTo(id, what, back);
+      vhead(`What changed in ${what}`, '', S.busy ? null : back); const body = $('vbody'); body.textContent = '';
+      r.diff.split('\n').forEach((row) => { if (/^(index |new file mode|deleted file mode|similarity |old mode|new mode)/.test(row)) return;
+        const cls = /^diff --git/.test(row) ? 'meta' : /^(\+\+\+|---) /.test(row) ? 'meta' : row[0] === '+' ? 'add' : row[0] === '-' ? 'del' : /^@@/.test(row) ? 'hunk' : '';
+        body.appendChild(el('div', `dl ${cls}`, /^diff --git/.test(row) ? `\n${row.replace(/^diff --git a\/(.*) b\/.*$/, '$1')}` : row || ' ')); }); }
+    catch (e) { vhead(`What changed in ${what}`, ''); $('vbody').appendChild(el('div', 'blank', e.message)); }
+  }
+  async function restoreTo(id, what, button) {
+    const p = S.project; if (!isApp(p) || S.busy) return toast('Wait for the agent to finish, then restore.');
+    if (!button.classList.contains('sure')) { button.classList.add('sure'); button.textContent = 'Restore the files to here?'; setTimeout(() => { button.classList.remove('sure'); button.textContent = 'Restore to this step'; }, 3500); return; }
+    button.disabled = true; button.textContent = 'Restoring…';
+    try { const r = await api(`apps/${p.id}/restore`, 'POST', { step: id }); if (S.project !== p) return;
+      if (r.changed) (p.snapshots = p.snapshots || {})[r.id] = true;
+      const last = p.turnEls[p.turnEls.length - 1], log = last && last.querySelector('.log'); if (log) log.appendChild(restoredEl(r.id, r.what, r.changed)); paintThread();
+      p.filesStale = true; p.showingDiff = false; await loadFiles(true); toast(r.changed ? 'Files restored. Nothing later was deleted: any step can still be gone back to.' : 'The files were already like that.');
+      if (p.up) { $('appframe').dataset.url = ''; paintStage(); } }
+    catch (e) { toast(e.message); button.disabled = false; button.textContent = 'Restore to this step'; }
+  }
   const bare = (p) => ({ name: p.name, assets: p.assets || {}, versions: p.versions.map((v) => ({ say: v.say, code: v.code, model: v.model, at: v.at })) });
   async function save() {
     const p = S.project; if (!p || S.readonly) return;
@@ -710,7 +791,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     { k: '/deploy', d: 'put the newest version online', run: () => ($('deploy').hidden || $('deploy').disabled ? toast('There is nothing new to deploy.') : $('deploy').click()) },
     { k: '/publish', d: 'publish to Explore, or take it back', run: () => ($('publish').hidden ? toast('Build something first.') : $('publish').click()) },
     { k: '/fork', d: 'copy this build and continue on the copy', run: () => (S.project && S.project.versions.length ? forkAt(S.project.versions.length - 1) : toast('There is nothing to fork yet.')) },
-    { k: '/code', d: 'show index.html', run: () => tabTo('code') }, { k: '/preview', d: 'show the running build', run: () => tabTo('preview') },
+    { k: '/code', d: 'show the code', run: () => { tabTo(isApp(S.project) ? 'files' : 'code'); if (isApp(S.project)) loadFiles(); } }, { k: '/preview', d: 'show the running build', run: () => tabTo('preview') },
     { k: '/phone', d: 'preview at phone size', run: () => sizeTo('phone') }, { k: '/desktop', d: 'preview at full size', run: () => sizeTo('desktop') },
     { k: '/copy', d: 'copy index.html', run: () => $('copy').click() }, { k: '/reload', d: 'restart the preview', run: () => $('reload').click() },
     { k: '/stop', d: 'stop the build that is running', run: () => S.ctl && S.ctl.abort() }, { k: '/connectors', d: 'connect GitHub and other services', run: () => go('connectors') }, { k: '/explore', d: 'see published builds', run: () => go('explore') },
@@ -765,7 +846,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   async function open(id, readonly) {
     if (S.busy) { go('build'); return toast('A build is running. Stop it (esc) before opening another session.'); }
     try { const p = await api(`projects/${id}`);
-      if (isApp(p)) { S.project = { ...p, turnEls: chatEls(p.chat || []), up: false, waking: !!p.serve }; S.readonly = false; S.viewing = -1; S.tab = 'preview'; show(''); $('appframe').dataset.url = ''; history.replaceState(null, '', `#p/${p.id}`); go('build'); paintThread();
+      if (isApp(p)) { S.project = { ...p, turnEls: chatEls(p.chat || [], p.snapshots), up: false, waking: !!p.serve }; S.readonly = false; S.viewing = -1; S.tab = 'preview'; show(''); $('appframe').dataset.url = ''; history.replaceState(null, '', `#p/${p.id}`); go('build'); paintThread();
         // Its sandbox may be asleep: wake it and bring the app's server back before showing the preview.
         if (p.serve) api(`apps/${p.id}/wake`, 'POST', {}).then((r) => { const now = S.project; if (!now || now.id !== p.id) return; now.waking = false; now.preview = r.preview || now.preview; now.up = !!r.up; paintStage(); if (!r.up) toast('The app did not start again. Ask the agent to start it.'); },
           (e) => { if (S.project && S.project.id === p.id) { S.project.waking = false; paintStage(); } toast(e.message); });

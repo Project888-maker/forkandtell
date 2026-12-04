@@ -812,3 +812,64 @@ def test_a_sandbox_with_no_browser_says_so_once_and_does_not_block_the_work(sign
     tails = [e["result"]["tail"] for e in events if "result" in e]
     assert "libnss3.so is missing" in tails[2] and "has not been looked at in a browser" in tails[2] and "verify cannot run in this sandbox (" in tails[3]
     assert events[-1]["done"] and not any("has not looked" in e.get("note", "") for e in events)
+
+
+# ---------------------------------------------------------------- an app project's code
+
+needs_git = pytest.mark.skipif(not shutil.which("git"), reason="git is not installed")
+
+
+@needs_git
+def test_every_step_that_changes_files_can_be_read_compared_and_gone_back_to(client, signed_in, monkeypatch, tmp_path):
+    import io
+    import zipfile
+
+    monkeypatch.setenv("SANDBOX", "local")
+    ft._set_connector("custom", {"values": ft.connectors.seal({"MAPS_API_KEY": "maps-secret-123456"}, ft._secret()), "label": ""})
+    seen, deltas = _scripted(
+        [("tool", "write_file", {"path": "src/app.js", "content": "const a = 1;\nconsole.log(a);\n"}),
+         ("tool", "write_file", {"path": ".env", "content": "KEY=never-kept\n"}),
+         ("tool", "read_file", {"path": "src/app.js"})],
+        [("tool", "edit_file", {"path": "src/app.js", "old": "const a = 1;", "new": "const a = 2;"}),
+         ("tool", "bash", {"command": "mkdir -p node_modules/x && echo big > node_modules/x/index.js && echo \"key=$MAPS_API_KEY\" > notes.txt"})],
+        [("t", "Done.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    base = f"/api/apps/{made['id']}"
+    events = _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "Go"}))
+    changed = {e["result"]["id"]: e["result"]["changed"] for e in events if "result" in e}
+    write, edit, bash = [i for i in changed if changed[i]]                        # the write, the edit and the command changed files
+    assert not any("FT-SNAPSHOT" in json.dumps(e) for e in events) and sum(changed.values()) == 3
+    listed = signed_in.get(f"{base}/files").json()
+    assert [f["path"] for f in listed["files"]] == ["notes.txt", "src/app.js"]    # no node_modules, no .env
+    assert set(listed["snapshots"]) == {write, edit, bash}
+    assert signed_in.get(f"{base}/file", params={"path": "src/app.js"}).json()["text"] == "const a = 2;\nconsole.log(a);\n"
+    assert signed_in.get(f"{base}/file", params={"path": "notes.txt"}).json()["text"] == "key=[MAPS_API_KEY]\n"   # a connected secret is never shown
+    assert signed_in.get(f"{base}/file", params={"path": "../outside"}).status_code == 404
+    diff = signed_in.get(f"{base}/diff", params={"step": edit}).json()["diff"]
+    assert "-const a = 1;" in diff and "+const a = 2;" in diff and "src/app.js" in diff
+    assert signed_in.get(f"{base}/diff", params={"step": "nothing"}).status_code == 404
+    # back to how it was right after the first write: the edit and the command's file are undone, as a step of its own
+    back = signed_in.post(f"{base}/restore", json={"step": write}).json()
+    assert back["ok"] and back["changed"] and back["what"] == "Write(src/app.js)"
+    assert [f["path"] for f in signed_in.get(f"{base}/files").json()["files"]] == ["src/app.js"]
+    assert signed_in.get(f"{base}/file", params={"path": "src/app.js"}).json()["text"] == "const a = 1;\nconsole.log(a);\n"
+    assert (tmp_path / "sandboxes" / made["sandbox"] / "node_modules" / "x" / "index.js").exists()   # what is installed is left alone
+    kept = signed_in.get(f"/api/projects/{made['id']}").json()
+    assert kept["chat"][-1]["ft"] == "restore" and len(kept["snapshots"]) == 4 and kept["dirty"] is True
+    # nothing is lost: the step that was undone can itself be gone back to
+    assert signed_in.post(f"{base}/restore", json={"step": bash}).json()["ok"]
+    assert [f["path"] for f in signed_in.get(f"{base}/files").json()["files"]] == ["notes.txt", "src/app.js"]
+    packed = signed_in.get(f"{base}/zip")
+    assert packed.headers["content-type"] == "application/zip" and "go.zip" in packed.headers["content-disposition"]
+    assert sorted(zipfile.ZipFile(io.BytesIO(packed.content)).namelist()) == ["notes.txt", "src/", "src/app.js"]
+    # the agent is told about a restore, and the note is not counted as a prompt
+    seen2, deltas2 = _scripted([("t", "Understood.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas2)
+    _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "And now?"}))
+    assert any("restored the project's files" in str(m.get("content")) and "id" not in m and "ft" not in m for m in seen2[0])
+    assert signed_in.get("/api/projects").json()["projects"][0]["versions"] == 2
+    signed_in.post("/logout")
+    for path in ("files", "file?path=a", "diff?step=a", "zip"):
+        assert client.get(f"{base}/{path}").status_code == 401
+    assert client.post(f"{base}/restore", json={"step": write}).status_code == 401
