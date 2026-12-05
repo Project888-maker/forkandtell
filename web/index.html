@@ -594,7 +594,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
       else if (m.role === 'user') { const turn = el('div', 'turn'); log = el('ol', 'log'); turn.append(el('div', 'you', String(m.content).replace(/\n\n\(Attached, saved in the uploads folder: [^)]*\)$/, '')), log); els.push(turn); }
       else if (m.role === 'assistant' && log) { if (m.content) log.appendChild(el('li', 'say', m.content));
         (m.tool_calls || []).forEach((c) => { let a = {}; try { a = JSON.parse(c.function.arguments); } catch (e) {} const li = tool(el('li', 'done'), TOOL[c.function.name] || c.function.name, brief(a)); log.appendChild(li); byId[c.id] = li; if (snaps[c.id]) diffs(li, c.id, `${TOOL[c.function.name] || c.function.name}(${brief(a)})`); }); }
-      else if (m.role === 'tool' && byId[m.tool_call_id] && /^(exit [1-9]|Nothing answered|The sandbox could not|Your call was cut off|This was interrupted|The old text|Nothing is answering|verify cannot run|Console errors: [1-9])/.test(m.content || '')) byId[m.tool_call_id].className = 'warn';
+      else if (m.role === 'tool' && byId[m.tool_call_id] && /^(exit [1-9]|Nothing answered|The sandbox could not|Your call was cut off|This was interrupted|The old text|Nothing is answering|verify cannot run|Console errors: [1-9])/.test(m.content || '')) { byId[m.tool_call_id].className = 'warn'; byId[m.tool_call_id].appendChild(el('pre', '', String(m.content).slice(-600))); }
     });
     return els;
   }

@@ -899,6 +899,8 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
             return True, f"The app is up on port {sandbox.PORT}. The person sees it at {box.address}\nServer log:\n{log}"
         return False, f"Nothing answered on port {sandbox.PORT} after 40 seconds. Server log:\n{log}"
     if name == "verify":
+        if project.get("verify_off") and project.get("verify_try") != verify.TRY:
+            project.pop("verify_off")       # the way a browser is set up has changed since this was given up on: try again
         if project.get("verify_off"):
             return False, (f"verify cannot run in this sandbox ({project['verify_off']}). Check what you can with curl, and say in your final "
                            "message that the app has not been looked at in a browser.")
@@ -906,7 +908,7 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
             return False, f"Nothing is answering on port {sandbox.PORT}. Start the app with preview, then verify."
         seen = await verify.look(box, str(args.get("path") or "/")[:200], left)
         if seen["unavailable"]:
-            project["verify_off"] = seen["unavailable"][:300]
+            project["verify_off"], project["verify_try"] = seen["unavailable"][:700], verify.TRY
             logger.warning("verify cannot run for %s: %s", project["id"], seen["unavailable"][:300])
             return False, (f"verify cannot run in this sandbox: {seen['unavailable']}. Check what you can with curl, and say in your final "
                            "message that the app has not been looked at in a browser.")
@@ -1029,7 +1031,8 @@ async def _agent(project: dict, served: str, headers):
             if ordered:
                 message["tool_calls"] = [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in ordered]
             chat.append(message)
-            if (not ordered and project.get("serve") and project.get("dirty") and not project.get("verify_off") and not reminded):
+            if (not ordered and project.get("serve") and project.get("dirty") and not reminded
+                    and not (project.get("verify_off") and project.get("verify_try") == verify.TRY)):
                 # It says it is done, but has not looked at the app since it last changed it: not yet.
                 reminded = True
                 chat.append({"role": "user", "ft": "note", "content": "(A note from the tool, not the person: you changed files after you last looked at the "

@@ -16,12 +16,14 @@ from server import sandbox
 
 HOME = "$HOME/.ft-verify"          # where the browser's tooling lives in the sandbox, kept between sessions
 SHOTS = "/tmp/ft-shots"
-SETUP_SECONDS = 330                # what the whole first-time setup may take
+TRY = 2                            # raise when the setup below changes: sandboxes that were given up on are tried again
+SETUP_SECONDS = 420                # what the whole first-time setup may take
 LOOK_SECONDS = 90
 
 # Can a browser be started here? Prints READY, or LAUNCH: and the reason.
-_TRY = ("node -e \"const {chromium}=require('playwright');chromium.launch({args:['--no-sandbox']}).then(b=>b.close())"
-        ".then(()=>console.log('READY')).catch(e=>{console.log('LAUNCH: '+String(e.message).split('\\n').slice(0,3).join(' '));process.exit(4)})\"")
+ARGS = "['--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--use-gl=swiftshader','--enable-unsafe-swiftshader']"
+_TRY = ("node -e \"const {chromium}=require('playwright');chromium.launch({args:" + ARGS + "}).then(b=>b.close())"
+        ".then(()=>console.log('READY')).catch(e=>{console.log('LAUNCH: '+String(e.message).split('\\n').slice(0,6).join(' '));process.exit(4)})\"")
 _PACKAGE = (f"mkdir -p {HOME} {SHOTS} && cd {HOME} && (node -e \"require('playwright')\" 2>/dev/null || "
             "{ [ -f package.json ] || npm init -y >/dev/null 2>&1; npm install --no-audit --no-fund playwright@1 2>&1 | tail -3; }) && " + _TRY)
 _BROWSER = f"cd {HOME} && npx --yes playwright install --only-shell chromium 2>&1 | tail -2; {_TRY}"
@@ -33,13 +35,20 @@ _LIBRARIES = ("if command -v dnf >/dev/null; then dnf install -y -q nss nspr atk
               "libcairo2 libasound2 2>&1 | tail -2; else echo 'no package manager found'; fi")
 
 # The look itself. Arguments: the address, the folder for the pictures.
+# The libraries the browser asks for and the system does not have, one name per line.
+_MISSING = (f"cd {HOME} && exe=$(node -e \"console.log(require('playwright').chromium.executablePath())\" 2>/dev/null); "
+            "[ -x \"$exe\" ] && ldd \"$exe\" 2>/dev/null | awk '/not found/ {print $1}' | sort -u")
+# Install exactly those: a package manager can be asked for a library by its file's name.
+_EXACTLY = ("for lib in $LIBS; do if command -v dnf >/dev/null; then dnf install -y -q \"${lib}()(64bit)\" >/dev/null 2>&1 || echo \"no package gives $lib\"; "
+            "elif command -v apt-file >/dev/null; then true; fi; done")
+
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
   const [url, out] = process.argv.slice(2);
   const seen = { title: '', status: 0, errors: [], warnings: [], failed: [], overflow: {} };
   const add = (list, text) => { text = String(text).replace(/\s+/g, ' ').slice(0, 300); if (list.length < 12 && !list.includes(text)) list.push(text); };
-  const browser = await chromium.launch({ args: ['--no-sandbox', '--use-gl=swiftshader', '--enable-unsafe-swiftshader'] });
+  const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--use-gl=swiftshader', '--enable-unsafe-swiftshader'] });
   try {
     for (const [name, viewport, phone] of [['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]]) {
       const context = await browser.newContext({ viewport, deviceScaleFactor: 1, isMobile: phone, hasTouch: phone });
@@ -80,8 +89,16 @@ async def ready(box, left: float) -> str:
     if "READY" not in out:      # the browser is there but will not start: almost always libraries the system lacks
         await box.run(_LIBRARIES, timeout=170, sudo=True)
         code, out = await box.run(f"cd {HOME} && {_TRY}", timeout=40)
+    if "READY" not in out:      # still not: ask the browser itself which libraries it lacks, and install exactly those
+        missing = " ".join(name for name in (await box.run(_MISSING, timeout=30))[1].split() if name.startswith("lib"))[:1500]
+        if missing:
+            _, told = await box.run(f"LIBS={shlex.quote(missing)}; {_EXACTLY}", timeout=170, sudo=True)
+            code, out = await box.run(f"cd {HOME} && {_TRY}", timeout=40)
+            if "READY" not in out:
+                still = " ".join((await box.run(_MISSING, timeout=30))[1].split())[:300]
+                out = f"{out.strip()} | libraries still missing: {still or 'none'} | {told.strip()[:200]}"
     if "READY" not in out:
-        return f"a browser could not be started here: {sandbox.clip(out.strip(), 400)}"
+        return f"a browser could not be started here: {sandbox.clip(out.strip(), 600)}"
     await box.run(f"touch {HOME}/ready", timeout=15)
     return ""
 
