@@ -82,6 +82,19 @@ async def diff(box, snapshot: str, limit: int = 300_000) -> str:
     return out if code == 0 else ""
 
 
+EMPTY = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's name for "no files at all"
+
+
+async def since(box, base: str, limit: int = 160_000) -> tuple[str, str]:
+    """Everything that changed between a snapshot (or the very beginning, for "") and now, as one diff,
+    with the name of the newest snapshot. ("", "") when there is no history."""
+    code, out = await box.run(f"command -v git >/dev/null || exit 0; {SNAP}; ft_snap 'Changed outside a step' >/dev/null; "
+                              f"{GIT} rev-parse --short=12 HEAD 2>/dev/null || exit 0; "
+                              f"{GIT} diff --no-color --no-renames {base if NAME.match(base or '') else EMPTY} HEAD 2>/dev/null | head -c {limit}", timeout=60)
+    head, _, text = out.partition("\n")
+    return (text, head.strip()) if NAME.match(head.strip()) else ("", "")
+
+
 async def restore(box, snapshot: str, label: str) -> tuple[bool, str]:
     """Make the files as they were at a snapshot, as a new snapshot on top: nothing that came after is lost.
     Returns (did it work, the new snapshot's name)."""
