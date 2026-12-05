@@ -1,6 +1,7 @@
 """The server: signing in, model names only, streamed writing, projects, and deploying."""
 import json
 import os
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -32,6 +33,7 @@ def client(request, monkeypatch, tmp_path):
     monkeypatch.setenv("VERCEL_TOKEN", "test-vercel")
     for counter in (ft._writes, ft._deploys, ft._logins):
         counter.clear()
+    monkeypatch.setattr(ft, "_weights_at", 9e12)   # prices come from the code in tests, never from the provider
     return TestClient(ft.app)
 
 
@@ -891,3 +893,84 @@ def test_a_sandbox_homes_own_clutter_is_not_shown_as_project_files(signed_in, mo
                    "git --git-dir=.ft-history --work-tree=. add -A && git --git-dir=.ft-history --work-tree=. commit -q -m old", shell=True, check=True)
     assert ".npmrc" in subprocess.run(f"cd {folder} && git --git-dir=.ft-history --work-tree=. ls-files", shell=True, capture_output=True, text=True).stdout
     assert [f["path"] for f in signed_in.get(f"/api/apps/{made['id']}/files").json()["files"]] == [".eslintrc.json", ".github/workflows/ci.yml", "app.js"]
+
+
+# ---------------------------------------------------------------- run control and cost
+
+def _metered_model(*answers):
+    """A stand-in model whose every answer also says what it took: (parts, tokens in, tokens out)."""
+    seen, left = [], list(answers)
+
+    async def deltas(model, messages):
+        seen.append(messages)
+        parts, tokens_in, tokens_out = left.pop(0)
+        for n, part in enumerate(parts):
+            if part[0] == "t":
+                yield ("t", part[1])
+            else:
+                yield ("tool", n, f"call{len(seen)}{n}", part[1], json.dumps(part[2]))
+        yield ("usage", tokens_in, tokens_out)
+        yield ("end", "stop")
+
+    return seen, deltas
+
+
+def test_a_session_meters_what_it_uses_and_pauses_at_its_cap(signed_in, monkeypatch):
+    monkeypatch.setenv("SANDBOX", "local")
+    monkeypatch.setattr(ft, "_weights_at", 9e12)                      # the prices in the code are used; the provider is not asked
+    seen, deltas = _metered_model(([("tool", "bash", {"command": "echo hi"})], 1000, 200), ([("t", "Done.")], 1500, 100))
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    base = f"/api/apps/{made['id']}"
+    events = _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "Go"}))
+    meters = [e["meter"] for e in events if "meter" in e]
+    # Fable weighs 16 a token: (1000 + 200) * 16, then (1500 + 100) * 16 more
+    assert [m["credits"] for m in meters] == [19200, 44800] and meters[-1]["in"] == 2500 and meters[-1]["out"] == 300
+    assert meters[-1]["models"] == {"Claude Fable 5.2": {"in": 2500, "out": 300, "credits": 44800, "answers": 2}}
+    kept = signed_in.get(f"/api/projects/{made['id']}").json()
+    assert kept["meter"]["credits"] == 44800 and kept["meter"]["sandbox_s"] >= 0
+    # each answer keeps what it took, and that is never sent back to a model
+    assert [m["usage"]["credits"] for m in kept["chat"] if m["role"] == "assistant"] == [19200, 25600]
+    assert not any("usage" in m for m in seen[1])
+    assert signed_in.get("/api/models").json()["credit_usd"] is None
+    monkeypatch.setenv("CREDIT_USD_PER_MILLION", "0.5")
+    assert signed_in.get("/api/models").json()["credit_usd"] == 0.5
+
+    # a cap below what is already used: the next turn pauses before asking the model anything
+    assert signed_in.put(f"/api/projects/{made['id']}", json={"cap": "nonsense"}).status_code == 400
+    assert signed_in.put(f"/api/projects/{made['id']}", json={"cap": 40000}).json()["cap"] == 40000
+    seen2, deltas2 = _metered_model(([("t", "More.")], 10, 10))
+    monkeypatch.setattr(ft, "_agent_deltas", deltas2)
+    events = _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "And more"}))
+    assert events[-1] == {"done": True, "more": False, "capped": {"cap": 40000, "credits": 44800}} and seen2 == []
+    # the cap lifted, the same request carries on from where it paused
+    assert signed_in.put(f"/api/projects/{made['id']}", json={"cap": 0}).json()["cap"] is None
+    events = _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "more": True}))
+    assert events[-1]["done"] and "capped" not in events[-1] and seen2[0][-2]["content"] == "And more"
+
+
+def test_stop_ends_the_running_command_and_the_turn_and_leaves_the_sandbox_usable(signed_in, monkeypatch, tmp_path):
+    import threading
+
+    monkeypatch.setenv("SANDBOX", "local")
+    monkeypatch.setattr(ft, "_weights_at", 9e12)
+    seen, deltas = _metered_model(([("tool", "bash", {"command": "echo started; sleep 40; echo never"})], 10, 10), ([("t", "Should not be said.")], 10, 10))
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    base = f"/api/apps/{made['id']}"
+    stopper = TestClient(ft.app, cookies=signed_in.cookies)
+    threading.Timer(2.0, lambda: stopper.post(f"{base}/stop")).start()
+    began = time.time()
+    events = _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "Go"}))
+    assert time.time() - began < 20
+    result = next(e["result"] for e in events if "result" in e)
+    assert not result["ok"] and "started" in result["tail"] and "never" not in result["tail"] and "[stopped by the person]" in result["tail"]
+    assert events[-1] == {"done": True, "more": False, "stopped": True} and len(seen) == 1       # the model was not asked again
+    kept = signed_in.get(f"/api/projects/{made['id']}").json()
+    assert kept["chat"][-1]["ft"] == "note" and "stopped you here" in kept["chat"][-1]["content"]
+    # the next turn is not held back by the old Stop, and the sandbox still runs commands
+    seen2, deltas2 = _metered_model(([("tool", "bash", {"command": "echo still here"})], 10, 10), ([("t", "Carrying on.")], 10, 10))
+    monkeypatch.setattr(ft, "_agent_deltas", deltas2)
+    events = _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "Again"}))
+    assert "still here" in next(e["result"] for e in events if "result" in e)["tail"] and events[-1] == {"done": True, "more": False, "preview": ""}
+    assert any("stopped you here" in str(m.get("content")) for m in seen2[0])                  # and the agent knows it was stopped
