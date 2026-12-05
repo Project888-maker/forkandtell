@@ -639,6 +639,7 @@ Tools:
 - write_file: create or replace one file with its whole content. Write real, complete files; several small files beat one huge one, and no file should pass about 400 lines.
 - edit_file: replace one exact piece of a file with new text. Use it for changes to a file that exists; rewrite a whole file only when most of it changes.
 - read_file: read a file, with line numbers. Long files come in parts: pass offset to continue. Read a file before you edit it unless you wrote it in this conversation.
+- test: run the smoke tests you wrote in tests/smoke.cjs against the running app; you get each test's PASS or FAIL.
 - verify: open the running app in a real browser and see it: a picture at desktop size and one at phone size, the console's errors and warnings, failed requests and the title. The first use in a project takes a few minutes while the browser is set up.
 - preview: start the app's server in the background and get the address the person sees it at. The server must listen on port {sandbox.PORT} on 0.0.0.0. Calling it again restarts it with the new command.
 
@@ -654,7 +655,7 @@ How to work:
 - Check the [exit code: N] marker on every bash result. When it is not 0, read the output and fix the cause before moving on. Do not repeat a failing command unchanged.
 - Before a delete or a move, be sure of the exact path; never run one on a path built from a variable you have not checked.
 - Before you say the work is done, look at it. After your last change, call verify and study both pictures: is the layout what was asked for, is anything cut off, overlapping, unstyled or empty, does the phone picture work as a phone screen? Fix what is wrong and verify again. You may not say a build is finished until verify reports no console errors and you have looked at both pictures. If something cannot be fixed, or verify cannot run, say exactly what is still broken or unchecked, in your final message. Claim only what you checked: verify shows the page as it loads, not what happens after a click, so do not say an interaction works unless you tested it.
-- Before you say the work is done, also have evidence the server side works: the API routes you added answer.
+- Before you say the work is done, test it. Write tests/smoke.cjs, a plain Node script (CommonJS) of a few quick checks, and run it with the test tool: every API route you added answers with the right shape; the main page renders its key content; and the one interaction that matters most really works when driven in a browser (type, click, see the result change). The app's address is in process.env.BASE_URL. For the browser part use require('playwright') (chromium.launch({{ args: ['--no-sandbox'] }})); if verify told you no browser can run here, check with fetch only and say so. For each check print one line, "PASS name" or "FAIL name: why", never stop at the first failure, and exit with code 1 if any failed. Keep it under 80 lines. When you change the app later, update the tests and run them again. Report the result as it is: how many passed, and each failure you could not fix.
 
 Quality bar: this should look and feel like a finished product made by a careful designer, not a demo. Pick a typeface pairing, a neutral scale and one accent before writing markup; use real icons, never emoji as decoration; clear type scale, consistent spacing, hover, focus and pressed states; realistic sample content, never lorem ipsum or an empty shell. It must work on a phone and on a wide screen.
 
@@ -671,17 +672,21 @@ TOOLS = [{"type": "function", "function": {"name": name, "description": does, "p
         ("read_file", "Read a file, with line numbers, up to 800 lines at a time.",
          {"path": "Path inside the project folder.", "offset": "Optional: the line to start from, counting from 1."}),
         ("preview", f"Start (or restart) the app's server in the background. It must listen on port {sandbox.PORT}.", {"command": "The command that starts the server."}),
+        ("test", "Run the project's smoke tests (tests/smoke.cjs) against the running app and get which passed and which failed.",
+         {"note": "Optional: a word on what you are checking."}),
         ("verify", "Look at the running app in a real browser, at desktop and at phone size. You get a picture of each, the console's "
                    "errors and warnings, the requests that failed and the page's title. The app must be running (preview) first.",
          {"path": "Optional: the page to open, like /settings. Without it, the front page."}),
     )]
 
 
-async def _agent_deltas(model: str, messages: list[dict]):
+async def _agent_deltas(model: str, messages: list[dict], tools: bool = True):
     """One model answer that may call tools: ("r", text), ("t", text), ("tool", index, id, name, piece of arguments), ("end", reason)."""
     base = (os.getenv("ANYMODEL_BASE_URL", "").strip() or "https://anymodel.org/v1").rstrip("/")
-    payload = {"model": model, "stream": True, "max_tokens": 32000, "reasoning_effort": "low", "messages": messages, "tools": TOOLS,
+    payload = {"model": model, "stream": True, "max_tokens": 32000, "reasoning_effort": "low", "messages": messages,
                "stream_options": {"include_usage": True}}   # the last line of the answer then says how many tokens it took
+    if tools:
+        payload["tools"] = TOOLS
     headers = {"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"}
     heard = time.time()
     async with httpx.AsyncClient(timeout=httpx.Timeout(240, connect=15)) as client:
@@ -883,6 +888,8 @@ def _inside(path) -> str | None:
 
 async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECONDS_MOST + 30) -> tuple[bool, str]:
     """Carry out one tool call. Returns (did it work, what the model is told)."""
+    if project.get("planning") and name in ("write_file", "edit_file", "preview", "test"):
+        return False, "Plan mode: nothing is written or started until the person approves the plan. Finish the plan and stop."
     if name == "bash":
         command = args.get("command")
         if not isinstance(command, str) or not command.strip():
@@ -922,7 +929,7 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
                            else f"The old text occurs {found} times in {path}. Include more of the lines around it so it occurs once.")
         code, out = await box.write(path, text.replace(old, new).encode(), history.after(f"Edit {path}"))
         out, project["_snapshot"] = history.taken(out)
-        project["dirty"] = True
+        project["dirty"] = project["untested"] = True
         return code == 0, f"Changed {path}." if code == 0 else f"exit {code}\n{out[:500]}"
     if name in ("write_file", "read_file"):
         path = _inside(args.get("path"))
@@ -950,7 +957,7 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
             return False, "write_file needs the content."
         code, out = await box.write(path, content.encode(), history.after(f"Write {path}"))
         out, project["_snapshot"] = history.taken(out)
-        project["dirty"] = True
+        project["dirty"] = project["untested"] = True
         return code == 0, f"Wrote {path} ({len(content.splitlines())} lines)." if code == 0 else f"exit {code}\n{out[:500]}"
     if name == "preview":
         command = args.get("command")
@@ -964,6 +971,23 @@ async def _do(box, project: dict, name: str, args: dict, left: float = BASH_SECO
         if up:
             return True, f"The app is up on port {sandbox.PORT}. The person sees it at {box.address}\nServer log:\n{log}"
         return False, f"Nothing answered on port {sandbox.PORT} after 40 seconds. Server log:\n{log}"
+    if name == "test":
+        if not project.get("serve") or not await box.up():
+            return False, f"Nothing is answering on port {sandbox.PORT}. Start the app with preview, then test."
+        code, out = await box.run("[ -f tests/smoke.cjs ] || { echo 'There is no tests/smoke.cjs yet. Write it first.'; exit 2; }; "
+                                  f"NODE_PATH=\"$HOME/.ft-verify/node_modules:$NODE_PATH\" BASE_URL=http://127.0.0.1:{sandbox.PORT} "
+                                  "timeout -k 5 150 node tests/smoke.cjs < /dev/null 2>&1", timeout=170)
+        rows = [(m.group(1) == "PASS", m.group(2).strip()[:200]) for m in re.finditer(r"^(PASS|FAIL)\b[ :]*(.*)$", out, re.M)]
+        passed, failed = sum(1 for ok, _ in rows if ok), sum(1 for ok, _ in rows if not ok)
+        if code == 2 and not rows:
+            return False, out.strip()[:300]
+        project["_tests"] = {"passed": passed, "failed": failed, "rows": [{"ok": ok, "name": name} for ok, name in rows[:40]]}
+        project["untested"] = False
+        project["tested"] = {"at": int(time.time()), "passed": passed, "failed": failed}
+        verdict = (f"{passed} passed, {failed} failed." if rows else "The script printed no PASS or FAIL lines, so nothing counts as tested.")
+        if code in (124, 137):
+            verdict += " It was stopped after 150 seconds: a test is waiting for something that never comes."
+        return bool(rows) and failed == 0 and code == 0, f"{sandbox.clip(out.strip(), 3000)}\n[{verdict} exit code: {code}]"
     if name == "verify":
         if project.get("verify_off") and project.get("verify_try") != verify.TRY:
             project.pop("verify_off")       # the way a browser is set up has changed since this was given up on: try again
@@ -1065,6 +1089,12 @@ async def _agent(project: dict, served: str, headers, carry_on: bool = False):
             if project.get("serve"):
                 now += (f"\nThe app's server was last started with `{project['serve']}` and is managed by preview. Most servers pick up "
                         "changed files by themselves; call preview again only if this one needs a restart. Never start a server with bash.")
+            if project.get("planning"):
+                now += ("\nPLAN MODE is on for this request. Change nothing: no write_file, edit_file, preview or test, and no command that "
+                        "changes files. Look first if there is anything to look at (read_file, ls, cat, grep), and settle by looking whatever you "
+                        "can: do not ask the person where things are. Then reply with the plan and stop: the goal and what done looks like; the "
+                        "stack and why; the files you will create or change, each with a line on its job; the steps in order; how you will test it; "
+                        "and anything you are assuming. Ask a question only where the choice is the person's to make. They will approve it or change it.")
             messages.append({"role": "user", "content": f"(A note from the tool, not the person.\n{now})"})
             text, calls, finish, took = "", {}, "", None
             await box.stay(sandbox.TOP_UP_BELOW)
@@ -1118,13 +1148,20 @@ async def _agent(project: dict, served: str, headers, carry_on: bool = False):
             if ordered:
                 message["tool_calls"] = [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in ordered]
             chat.append(message)
-            if (not ordered and project.get("serve") and project.get("dirty") and not reminded
-                    and not (project.get("verify_off") and project.get("verify_try") == verify.TRY)):
-                # It says it is done, but has not looked at the app since it last changed it: not yet.
+            if not ordered and project.get("planning"):
+                project["updated"] = int(time.time())
+                await _io(_save, project)
+                yield _line(done=True, more=False, plan=True)
+                return
+            unseen = bool(project.get("dirty")) and not (project.get("verify_off") and project.get("verify_try") == verify.TRY)
+            if not ordered and project.get("serve") and (unseen or project.get("untested")) and not reminded:
+                # It says it is done, but has not looked at the app, or not tested it, since it last changed it: not yet.
                 reminded = True
-                chat.append({"role": "user", "ft": "note", "content": "(A note from the tool, not the person: you changed files after you last looked at the "
-                             "app. Call verify now, study both pictures, and fix what is wrong. Only then say what you built, or exactly what is still broken.)"})
-                yield _line(note="Not finished yet: it has not looked at its work")
+                owed = " and ".join(what for what, due in (("call verify, study both pictures and fix what is wrong", unseen),
+                                                           ("write or update tests/smoke.cjs and run it with test", project.get("untested"))) if due)
+                chat.append({"role": "user", "ft": "note", "content": f"(A note from the tool, not the person: you changed files since you last checked the "
+                             f"app. Now {owed}. Only then say what you built, with the test result, or exactly what is still broken.)"})
+                yield _line(note="Not finished yet: it has not " + ("looked at its work" if unseen else "tested its work"))
                 continue
             if not ordered:
                 await box.stay(sandbox.LINGER_SECONDS)   # the work is done: the sandbox stays up for the person to look at it
@@ -1169,6 +1206,9 @@ async def _agent(project: dict, served: str, headers, carry_on: bool = False):
                     project.setdefault("snapshots", {})[call["id"]] = snapshot
                 yield _line(result={"id": call["id"], "ok": ok, "tail": result[-700:], "secs": round(time.time() - started), "changed": bool(snapshot)},
                             **({"preview": project["preview"]} if call["name"] == "preview" and ok else {}))
+                tests = project.pop("_tests", None)
+                if tests:
+                    yield _line(tests={"id": call["id"], **tests})
                 shots = project.pop("_shots", None)
                 if shots:
                     taken = shots
@@ -1261,7 +1301,80 @@ async def app_turn(project_id: str, request: Request):
         await _io(_save, project)   # kept before the work starts, so a failed start can be carried on from
         project["_uploads"], project["_pictures"] = uploads, pictures
     project["model"] = key
+    if not carry_on:
+        project["planning"] = bool(body.get("plan"))   # plan first: for this request the agent looks and proposes, and changes nothing
     return StreamingResponse(_agent(project, served, request.headers, carry_on), **ndjson)
+
+
+REVIEWER = """You are reviewing another engineer's change before it ships. Below is the diff of everything that changed.
+List real bugs only: things that will crash, give a wrong result, lose or leak data, break on a phone, or fail on input a real person would give.
+Not style, not naming, not "consider", not missing tests, not things you would merely do differently.
+For each bug, on its own numbered line: the file and line, what is wrong, how it shows itself to a user, and the fix in a sentence.
+Be sure before you list one: a wrong report wastes the builder's time. At most eight, worst first.
+If you find none, reply with exactly: No bugs found."""
+
+
+async def _review(project: dict, served: str, headers):
+    """A second model reads what changed since the last review and lists real bugs, as lines of JSON for the page."""
+    global _running
+    _running += 1
+    box = None
+    try:
+        box = await sandbox.open_sandbox(project["sandbox"], headers, _data())
+        diff, head = await history.since(box, project.get("reviewed") or "")
+        if not diff.strip():
+            yield _line(done=True, findings=False, nothing=True)
+            return
+        diff = connectors.redact(diff, connectors.environment(await _io(_connected), _secret()))
+        asked = next((m["content"] for m in project["chat"] if m["role"] == "user" and isinstance(m.get("content"), str) and not m.get("ft")), "")
+        messages = [{"role": "system", "content": REVIEWER},
+                    {"role": "user", "content": f"What the person asked for:\n{asked[:3000]}\n\nThe diff:\n{diff}"}]
+        text, weights = "", await _weights()
+        yield _line(thinking=True)
+        async for event in _agent_deltas(served, messages, tools=False):
+            if event[0] == "t":
+                text += event[1]
+                yield _line(t=event[1])
+            elif event[0] == "usage":
+                _metered(project, served, event[1], event[2], weights)
+                yield _line(meter=project["meter"])
+        fresh = await _io(_app, project["id"]) or project      # only what the review itself changes is written back
+        fresh["meter"], fresh["reviewed"], fresh["updated"] = project.get("meter"), head, int(time.time())
+        await _io(_save, fresh)
+        yield _line(done=True, findings=not re.match(r"\s*no bugs found", text, re.I), text=text.strip())
+    except _Unavailable:
+        yield _line(error="unavailable")
+    except db.StorageError as exc:
+        yield _line(error="storage", why=str(exc))
+    except Exception as exc:
+        logger.warning("the review of %s failed: %s", project["id"], str(exc)[:300])
+        yield _line(error="empty" if isinstance(exc, _Empty) else "upstream_error", why=_plain(str(exc)) if box is None else "")
+    finally:
+        _running -= 1
+        if box is not None:
+            await box.close()
+
+
+@app.post("/api/apps/{project_id}/review")
+async def app_review(project_id: str, request: Request):
+    """Have a different model read what the builder changed and list real bugs."""
+    if not _signed_in(request):
+        return _refused()
+    project = await _io(_app, project_id)
+    if not project:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    key = str(body.get("model")) if isinstance(body, dict) else ""
+    served = {k: model for k, _, model in MODELS}.get(key)
+    if not served or key == project.get("model"):
+        return JSONResponse({"error": "A review is done by a different model from the one that built it. Pick another."}, status_code=400)
+    ndjson = {"media_type": "application/x-ndjson", "headers": {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}}
+    if _running >= 3:
+        return StreamingResponse(iter([_line(error="busy")]), **ndjson)
+    return StreamingResponse(_review(project, served, request.headers), **ndjson)
 
 
 @app.post("/api/apps/{project_id}/stop")

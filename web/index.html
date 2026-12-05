@@ -136,6 +136,9 @@ select { height: 28px; border-radius: 6px; border: 1px solid var(--line); backgr
 .queued { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px } .queued:empty { display: none } .queued span { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 4px 3px 9px; border: 1px dashed var(--line-2); border-radius: 6px; font: 400 11.5px/1.4 var(--mono); color: var(--dim) }
 .queued span i { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px } .queued button { width: 18px; height: 18px; color: var(--faint) } .queued button:hover { color: var(--err) }
 .log li .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px } .log li .acts .btn { height: 24px; padding: 0 8px; font: 500 11.5px/1 var(--mono) }
+.plan { height: 28px; padding: 0 9px; flex: none; border-radius: 6px; border: 1px solid var(--line); font: 500 12px/1 var(--mono); color: var(--faint) } .plan:hover { color: var(--ink) } .plan[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft) }
+.tests { margin: 2px 0 4px 20px; border: 1px solid var(--line); border-radius: 8px; max-width: calc(100% - 20px) } .tests summary { padding: 6px 10px; cursor: pointer; color: var(--dim); font-size: 12.5px } .tests ul { list-style: none; margin: 0; padding: 0 10px 8px; display: grid; gap: 2px; font-size: 12.5px }
+.tests li.ok::before { content: "✓ "; color: var(--ok) } .tests li.no { color: var(--err) } .tests li.no::before { content: "✗ " }
 .mode { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; width: max-content }
 .mode button { height: 26px; padding: 0 11px; border-radius: 6px; font: 500 12px/1 var(--mono); color: var(--faint) } .mode button:hover { color: var(--ink) } .mode button[aria-pressed="true"] { background: var(--raise); color: var(--ink) }
 .tabs a { align-self: center; padding: 0 10px; font: 500 12px/1 var(--mono); color: var(--faint); text-decoration: none } .tabs a:hover { color: var(--ink) }
@@ -242,7 +245,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
         <form class="prompt" id="c1">
           <div class="chips" data-chips></div>
           <div class="in"><textarea id="idea" aria-label="What do you want to build?" placeholder="A habit tracker for three daily habits, with streaks"></textarea></div>
-          <div class="row"><button class="plus" type="button" data-plus aria-label="Add files, or see the commands">+</button><button class="plus mic" type="button" data-mic aria-pressed="false" aria-label="Dictate" title="Dictate" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><select id="model1" aria-label="Model"></select><span class="status">⏎ build · / commands · drop or paste files</span><div class="grow"></div><button class="btn primary" id="go1">Build</button></div>
+          <div class="row"><button class="plus" type="button" data-plus aria-label="Add files, or see the commands">+</button><button class="plus mic" type="button" data-mic aria-pressed="false" aria-label="Dictate" title="Dictate" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="plan" type="button" data-plan aria-pressed="false" title="Plan first: the agent proposes a plan and waits for your go-ahead before it writes anything" hidden>Plan</button><select id="model1" aria-label="Model"></select><span class="status">⏎ build · / commands · drop or paste files</span><div class="grow"></div><button class="btn primary" id="go1">Build</button></div>
         </form>
       </div>
 
@@ -255,7 +258,7 @@ iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block 
             <form class="prompt" id="c2">
               <div class="chips" data-chips></div>
               <div class="in"><textarea id="change" aria-label="Ask for a change" placeholder="Ask for a change, or type / for commands"></textarea></div>
-              <div class="row"><button class="plus" type="button" data-plus aria-label="Add files, or see the commands">+</button><button class="plus mic" type="button" data-mic aria-pressed="false" aria-label="Dictate" title="Dictate" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><select id="model2" aria-label="Model"></select><span class="status" id="status"></span><div class="grow"></div><button class="btn ghost" id="stop" type="button" hidden>Stop</button><button class="btn primary" id="go2">Send</button></div>
+              <div class="row"><button class="plus" type="button" data-plus aria-label="Add files, or see the commands">+</button><button class="plus mic" type="button" data-mic aria-pressed="false" aria-label="Dictate" title="Dictate" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="plan" type="button" data-plan aria-pressed="false" title="Plan first: the agent proposes a plan and waits for your go-ahead before it writes anything" hidden>Plan</button><select id="model2" aria-label="Model"></select><span class="status" id="status"></span><div class="grow"></div><button class="btn ghost" id="stop" type="button" hidden>Stop</button><button class="btn primary" id="go2">Send</button></div>
             </form>
             <div class="readonly" id="readonly" hidden><span>Read-only: this is how it was made. Fork it to build on it.</span><button class="btn primary" id="fork" type="button">Fork</button></div>
           </div>
@@ -464,7 +467,7 @@ Quality bar: this should look and feel like a finished product made by a careful
     $('go2').disabled = false; $('go2').textContent = S.busy ? 'Queue' : 'Send'; $('go1').disabled = S.busy; $('stop').hidden = !S.busy;
     if (!S.busy) $('status').textContent = '⏎ send · / commands · drop or paste files';
   }
-  function paintBuild() { const has = !!(S.project && (S.project.versions.length || S.busy || isApp(S.project))); $('start').hidden = has; $('work').hidden = !has; paintTop(); paintStage(); paintSessions(); }
+  function paintBuild() { setPlan(S.plan); const has = !!(S.project && (S.project.versions.length || S.busy || isApp(S.project))); $('start').hidden = has; $('work').hidden = !has; paintTop(); paintStage(); paintSessions(); }
 
   // ---------------------------------------------------------------- sessions
   function paintSessions() {
@@ -589,7 +592,10 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   }
 
   // ---------------------------------------------------------------- app projects: the agent at work in a sandbox
-  const TOOL = { bash: 'Bash', write_file: 'Write', edit_file: 'Edit', read_file: 'Read', preview: 'Preview', verify: 'Verify' };
+  const TOOL = { bash: 'Bash', write_file: 'Write', edit_file: 'Edit', read_file: 'Read', preview: 'Preview', verify: 'Verify', test: 'Test' };
+  // What the smoke tests said: each one's name, passed or failed, folded under the step that ran them.
+  function testsEl(r) { const d = el('details', 'tests'), ul = el('ul'); d.open = r.failed > 0; d.append(el('summary', '', `Tests: ${r.passed} passed${r.failed ? `, ${r.failed} failed` : ''}`)); (r.rows || []).forEach((t) => ul.appendChild(el('li', t.ok ? 'ok' : 'no', t.name))); d.appendChild(ul); return d; }
+  const testsOf = (text) => { const rows = [...String(text).matchAll(/^(PASS|FAIL)\b[ :]*(.*)$/gm)].map((m) => ({ ok: m[1] === 'PASS', name: m[2].trim().slice(0, 200) })); return { passed: rows.filter((t) => t.ok).length, failed: rows.filter((t) => !t.ok).length, rows }; };
   // What verify saw: the two pictures, folded away under the step that took them.
   function shotsEl(pics) { const d = el('details', 'shots'), row = el('div'); d.append(el('summary', '', 'What it saw: desktop and phone'));
     ['desktop', 'phone'].forEach((n) => { if (!pics[n]) return; const im = el('img'); im.src = pics[n]; im.alt = `The app at ${n} size`; im.loading = 'lazy'; row.appendChild(im); }); d.appendChild(row); return d; }
@@ -604,7 +610,8 @@ Only name programs you are confident exist and are widely used. Prefer free ones
       else if (m.role === 'user' && (m.ft === 'note' || typeof m.content === 'string' && m.content.startsWith('(A note from the tool'))) { /* the tool's own reminders are not part of the transcript */ }
       else if (m.role === 'user') { const turn = el('div', 'turn'); log = el('ol', 'log'); turn.append(el('div', 'you', String(m.content).replace(/\n\n\(Attached, saved in the uploads folder: [^)]*\)$/, '')), log); els.push(turn); }
       else if (m.role === 'assistant' && log) { if (m.content) log.appendChild(el('li', 'say', m.content));
-        (m.tool_calls || []).forEach((c) => { let a = {}; try { a = JSON.parse(c.function.arguments); } catch (e) {} const li = tool(el('li', 'done'), TOOL[c.function.name] || c.function.name, brief(a)); log.appendChild(li); byId[c.id] = li; if (snaps[c.id]) diffs(li, c.id, `${TOOL[c.function.name] || c.function.name}(${brief(a)})`); }); }
+        (m.tool_calls || []).forEach((c) => { let a = {}; try { a = JSON.parse(c.function.arguments); } catch (e) {} const li = tool(el('li', 'done'), TOOL[c.function.name] || c.function.name, brief(a)); li.dataset.tool = c.function.name; log.appendChild(li); byId[c.id] = li; if (snaps[c.id]) diffs(li, c.id, `${TOOL[c.function.name] || c.function.name}(${brief(a)})`); }); }
+      else if (m.role === 'tool' && byId[m.tool_call_id] && byId[m.tool_call_id].dataset.tool === 'test' && /^(PASS|FAIL)\b/m.test(m.content || '')) { const r = testsOf(m.content), box = el('li', 'say'); box.appendChild(testsEl(r)); byId[m.tool_call_id].after(box); if (r.failed) byId[m.tool_call_id].className = 'warn'; }
       else if (m.role === 'tool' && byId[m.tool_call_id] && /^(exit [1-9]|Nothing answered|The sandbox could not|Your call was cut off|This was interrupted|The old text|Nothing is answering|verify cannot run|Console errors: [1-9])/.test(m.content || '')) { byId[m.tool_call_id].className = 'warn'; byId[m.tool_call_id].appendChild(el('pre', '', String(m.content).slice(-600))); }
     });
     return els;
@@ -629,10 +636,11 @@ Only name programs you are confident exist and are widely used. Prefer free ones
         else if (m.call) { const li = ui.cur[ui.order[ui.next++]] || logLine(log, '', 'now'); tool(li, TOOL[m.call.name] || m.call.name, m.call.arg); ui.byId[m.call.id] = li; li.dataset.tool = m.call.name; li.dataset.what = `${TOOL[m.call.name] || m.call.name}(${m.call.arg})`; }
         else if (m.result) { const li = ui.byId[m.result.id]; ui.closed = true; if (li) { li.className = m.result.ok ? 'done' : 'warn'; if (m.result.changed) { (p.snapshots = p.snapshots || {})[m.result.id] = true; diffs(li, m.result.id, li.dataset.what || 'this step'); p.filesStale = true; } if (m.result.secs >= 3) li.append(el('span', 'arg', ` ${m.result.secs}s`)); if (!m.result.ok) li.appendChild(el('pre', '', String(m.result.tail).slice(-500))); }
           if (m.preview) { p.preview = m.preview; p.up = true; p.serve = p.serve || 'started'; $('appframe').dataset.url = ''; paintStage(); pane('preview'); } }
+        else if (m.tests) { const li = ui.byId[m.tests.id], box = el('li', 'say'); box.appendChild(testsEl(m.tests)); if (li) li.after(box); else log.appendChild(box); }
         else if (m.shots) { const li = ui.byId[m.shots.id], box = el('li', 'say'); box.appendChild(shotsEl(m.shots)); if (li) li.after(box); else log.appendChild(box); }
         else if (m.error) { if (ui.wait) { ui.wait.className = 'warn'; ui.wait = null; } throw { code: String(m.error), why: m.why ? String(m.why) : '' }; }
         else if (m.meter) { p.meter = m.meter; paintTop(); }
-        else if (m.done) { thought(); if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } if (m.stopped) throw { code: 'cancelled' }; if (m.capped) throw { code: 'capped' }; return !!m.more; } } } }
+        else if (m.done) { thought(); if (m.preview && !p.preview) { p.preview = m.preview; p.up = true; paintStage(); } if (m.stopped) throw { code: 'cancelled' }; if (m.capped) throw { code: 'capped' }; if (m.plan) ui.planned = true; return !!m.more; } } } }
     catch (e) { if (e && e.code) throw e; throw { code: S.ctl.signal.aborted ? 'cancelled' : 'upstream_error' }; }
     // The stream ended without its closing line: the server's time for one request ran out. The work so far is kept.
     if (!got) throw { code: 'upstream_error' }; return true;
@@ -643,15 +651,17 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     if (!S.project) S.project = { id: '', kind: 'app', name: text.slice(0, 40), versions: [], turnEls: [], preview: '', up: false };
     const p = S.project, turn = el('div', 'turn'), log = el('ol', 'log'), said = el('div', 'you', text); if (names.length) said.append(el('small', '', `attached: ${names.join(', ')}`)); turn.append(said, log);
     S.busy = true; S.ctl = new AbortController(); S.tab = 'preview'; paintBuild(); paintThread(turn); $('idea').value = ''; $('change').value = '';
-    const began = Date.now(), spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏', ui = { cur: {}, order: [], next: 0, closed: false, byId: {}, say: null, mind: null, think: '', wait: null, waitFrom: 0 };
+    const began = Date.now(), spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏', ui = { cur: {}, order: [], next: 0, closed: false, byId: {}, say: null, mind: null, think: '', wait: null, waitFrom: 0, planned: false };
     const tick = setInterval(() => { const ms = Date.now() - began, st = $('status'); st.textContent = ''; st.append(el('b', '', spin[Math.floor(ms / 120) % spin.length]), ` ${label(S.model)} · ${clock(ms)} · esc to stop`);
       if (ui.wait) tool(ui.wait, 'Think', '', clock(Date.now() - ui.waitFrom)); }, 120);
-    let failed = false;
+    let failed = false, held = false;
     try {
       if (!p.id) { p.id = (await api('apps', 'POST', {})).id; history.replaceState(null, '', `#p/${p.id}`); }
-      let body = { model: S.model, text, images: att.images, files: att.files }, more = true;
+      let body = { model: S.model, text, images: att.images, files: att.files, plan: S.plan && !/^(continue|approved\b)/i.test(text) }, more = true;
       for (let n = 0; more && n < 14; n++) { more = await leg(p, body, log, ui); body = { model: S.model, more: true }; }
-      logLine(log, more ? `Paused after ${clock(Date.now() - began)}. Say "continue" to go on.` : `Done in ${clock(Date.now() - began)}`, more ? 'warn' : 'done');
+      if (ui.planned) { const li = logLine(log, 'That is the plan. Nothing has been written yet.', 'done'), acts = el('div', 'acts'), go = el('button', 'btn primary', 'Approve and build'); go.type = 'button';
+        go.onclick = () => { acts.hidden = true; setPlan(false); submitNow('Approved. Build it as planned.'); }; acts.append(go, el('span', 'arg', 'or say what to change, and it will plan again')); li.appendChild(acts); held = true; }
+      else logLine(log, more ? `Paused after ${clock(Date.now() - began)}. Say "continue" to go on.` : `Done in ${clock(Date.now() - began)}`, more ? 'warn' : 'done');
     } catch (e) {
       failed = true; const code = e && e.code; Object.values(ui.cur).forEach((li) => { if (li.className === 'now') li.className = 'warn'; });
       if (code === 'capped') { const li = logLine(log, `Paused: this session reached its spend cap of ${money(p.cap || 0)}. Raise the cap to let it go on.`, 'warn'), acts = el('div', 'acts');
@@ -661,7 +671,28 @@ Only name programs you are confident exist and are widely used. Prefer free ones
       if (!p.id) { S.project = null; $('idea').value = text; }
     }
     clearInterval(tick); S.busy = false; S.stopping = false; if (ui.mind) ui.mind.remove(); if (ui.wait) { if (ui.wait.className === 'now') ui.wait.className = 'warn'; ui.wait = null; }
-    if (S.project === p) { p.turnEls.push(turn); paintBuild(); paintThread(); } loadSessions(); drain(failed);
+    if (S.project === p) { p.turnEls.push(turn); paintBuild(); paintThread(); } loadSessions(); drain(failed || held);
+  }
+  // Plan first: on for a new app build, off once a plan has been approved; the person can switch it at any time.
+  function setPlan(on) { S.plan = !!on; document.querySelectorAll('[data-plan]').forEach((b) => { b.setAttribute('aria-pressed', S.plan); b.hidden = !S.sandbox || (S.project ? !isApp(S.project) : S.mode !== 'app'); }); }
+  document.querySelectorAll('[data-plan]').forEach((b) => { b.onclick = () => { setPlan(!S.plan); toast(S.plan ? 'Plan first: it will propose a plan and wait for your go-ahead.' : 'It will build straight away.'); }; });
+  // A second opinion: another model reads what changed and lists real bugs; the builder then fixes the ones that are real.
+  async function review(key) {
+    const p = S.project; if (!isApp(p) || !p.id || !(p.turnEls || []).length) return toast('Build something first, then review it.'); if (S.busy) return toast('Wait for the agent to finish, then review.');
+    if (key === (p.model || S.model)) return toast('Pick a different model from the one that built it.');
+    const who = label(key), turn = el('div', 'turn'), log = el('ol', 'log'); turn.append(el('div', 'you', `/review by ${who}`), log);
+    S.busy = true; S.ctl = new AbortController(); paintBuild(); paintThread(turn); const wait = tool(logLine(log, '', 'now'), 'Review', who), say = el('li', 'say'); let found = null, text = '', problem = '';
+    try { const res = await fetch(`api/apps/${p.id}/review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: key }), signal: S.ctl.signal });
+      if (res.status === 401) return location.reload(); if (!res.ok) throw new Error(((await res.json().catch(() => ({}))).error) || 'The review could not start.');
+      const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+      for (;;) { const r = await reader.read(); if (r.done) break; buf += dec.decode(r.value, { stream: true }); const rows = buf.split('\n'); buf = rows.pop();
+        for (const row of rows) { if (!row.trim()) continue; let m; try { m = JSON.parse(row); } catch (e) { continue; }
+          if (m.t) { if (!say.parentNode) log.appendChild(say); say.textContent += m.t; $('thread').scrollTop = $('thread').scrollHeight; } else if (m.meter) { p.meter = m.meter; paintTop(); }
+          else if (m.error) problem = SORRY[m.error] || 'The review did not work. Try again.'; else if (m.done) { found = m.nothing ? 'nothing' : !!m.findings; text = m.text || ''; } } } }
+    catch (e) { problem = S.ctl.signal.aborted ? 'Stopped' : e.message; }
+    wait.className = problem ? 'warn' : 'done'; if (problem) logLine(log, problem, 'err'); else if (found === 'nothing') logLine(log, 'Nothing has changed since the last review.', 'done'); else if (found === false) logLine(log, `${who} found no bugs.`, 'done');
+    S.busy = false; p.turnEls.push(turn); paintBuild(); paintThread();
+    if (found === true && text) agent(`A reviewer (${who}) read everything that changed and reports the bugs below. Check each one against the code. Fix those that are real, then run the tests and verify. Say which you fixed, and which you did not and why.\n\n${text}`);
   }
   // A message typed while the agent is working waits its turn instead of being dropped.
   const queue = [];
@@ -679,7 +710,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
   const submit = (text) => { if (heard) heard.stop(); text = (text || '').trim(); if (S.busy && text && S.project && !S.readonly) { if (queue.length >= 5) return toast('Five messages are waiting already.'); queue.push(text); $('change').value = ''; $('idea').value = ''; paintQueue(); return toast('It will be sent when this turn ends.'); } return submitNow(text); };
   const submitNow = (text) => ((S.project ? isApp(S.project) : S.mode === 'app' && S.sandbox) ? agent(text) : build(text));
   function setMode(mode) { S.mode = mode === 'app' && S.sandbox ? 'app' : 'page'; try { localStorage.setItem('ft-mode', S.mode); } catch (e) {}
-    document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === S.mode));
+    document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === S.mode)); setPlan(S.mode === 'app');
     $('idea').placeholder = S.mode === 'app' ? 'A notes app with a real server that keeps the notes' : 'A habit tracker for three daily habits, with streaks'; }
   document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
 
@@ -823,6 +854,8 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     { k: '/phone', d: 'preview at phone size', run: () => sizeTo('phone') }, { k: '/desktop', d: 'preview at full size', run: () => sizeTo('desktop') },
     { k: '/copy', d: 'copy index.html', run: () => $('copy').click() }, { k: '/reload', d: 'restart the preview', run: () => $('reload').click() },
     { k: '/stop', d: 'stop the build that is running', run: () => stopNow() },
+    { k: '/plan', d: 'plan first, or build straight away', run: () => { setPlan(!S.plan); toast(S.plan ? 'Plan first: on.' : 'Plan first: off.'); } },
+    ...S.models.filter((m) => isApp(S.project) && m.key !== (S.project.model || S.model)).map((m) => ({ k: `/review ${m.key.split('-')[0]}`, d: `${m.label} reads the changes and lists real bugs`, run: () => review(m.key) })),
     { k: '/cap', d: S.creditUsd ? 'spend cap for this session in dollars: /cap 5, or /cap off' : 'spend cap in millions of credits: /cap 5, or /cap off', keep: true, run: (bx) => { bx.value = '/cap '; bx.focus(); } }, { k: '/connectors', d: 'connect GitHub and other services', run: () => go('connectors') }, { k: '/explore', d: 'see published builds', run: () => go('explore') },
   ];
   function openPop(items, box) {
@@ -870,7 +903,7 @@ Only name programs you are confident exist and are widely used. Prefer free ones
     $('v-connectors').hidden = view !== 'connectors'; $('to-connectors').setAttribute('aria-current', view === 'connectors');
     if (view === 'build') paintBuild(); else { paintTop(); if (view === 'explore') listExplore(); else listConnectors(); }
   }
-  function fresh(quiet) { if (S.busy) { if (S.ctl) S.ctl.abort(); toast('Stopped the build that was running.'); return setTimeout(() => { S.busy = false; fresh(quiet); }, 150); } S.project = null; S.readonly = false; S.viewing = -1; show(''); $('appframe').removeAttribute('src'); $('appframe').dataset.url = ''; history.replaceState(null, '', '#'); paintThread(); go('build'); if (!quiet) $('idea').focus(); }
+  function fresh(quiet) { if (!S.busy) setTimeout(() => setPlan(S.mode === 'app'), 0); if (S.busy) { if (S.ctl) S.ctl.abort(); toast('Stopped the build that was running.'); return setTimeout(() => { S.busy = false; fresh(quiet); }, 150); } S.project = null; S.readonly = false; S.viewing = -1; show(''); $('appframe').removeAttribute('src'); $('appframe').dataset.url = ''; history.replaceState(null, '', '#'); paintThread(); go('build'); if (!quiet) $('idea').focus(); }
   $('new').onclick = () => fresh(); $('to-explore').onclick = () => go('explore'); $('to-connectors').onclick = () => go('connectors');
   $('menu').onclick = () => document.body.classList.toggle('nav'); $('scrim').onclick = () => document.body.classList.remove('nav');
   async function open(id, readonly) {

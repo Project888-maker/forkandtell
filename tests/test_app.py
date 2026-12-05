@@ -804,7 +804,8 @@ def test_a_sandbox_with_no_browser_says_so_once_and_does_not_block_the_work(sign
 
     monkeypatch.setattr(ft.verify, "ready", no_browser)
     seen, deltas = _scripted([("tool", "write_file", {"path": "index.html", "content": "<h1>x</h1>"}), ("tool", "preview", {"command": SERVE})],
-                             [("tool", "verify", {})], [("tool", "verify", {})], [("t", "Built; not looked at in a browser.")])
+                             [("tool", "verify", {})], [("tool", "verify", {})], [("t", "Built; not looked at in a browser.")],
+                             [("t", "Built; not looked at in a browser and not tested.")])   # reminded once to test, it may still say what is unchecked
     monkeypatch.setattr(ft, "_agent_deltas", deltas)
     made = signed_in.post("/api/apps").json()
     try:
@@ -974,3 +975,114 @@ def test_stop_ends_the_running_command_and_the_turn_and_leaves_the_sandbox_usabl
     events = _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "Again"}))
     assert "still here" in next(e["result"] for e in events if "result" in e)["tail"] and events[-1] == {"done": True, "more": False, "preview": ""}
     assert any("stopped you here" in str(m.get("content")) for m in seen2[0])                  # and the agent knows it was stopped
+
+
+# ---------------------------------------------------------------- plan first, smoke tests, review
+
+def test_plan_first_proposes_and_changes_nothing_until_it_is_approved(signed_in, monkeypatch, tmp_path):
+    monkeypatch.setenv("SANDBOX", "local")
+    seen, deltas = _scripted([("tool", "write_file", {"path": "early.txt", "content": "too soon"}), ("tool", "bash", {"command": "ls"})],
+                             [("t", "Plan: one page, one server. Files: index.html, server.js.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    base = f"/api/apps/{made['id']}"
+    events = _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "A guestbook", "plan": True}))
+    results = [e["result"] for e in events if "result" in e]
+    assert not results[0]["ok"] and "Plan mode" in results[0]["tail"] and results[1]["ok"]            # writing is refused, looking is not
+    assert not (tmp_path / "sandboxes" / made["sandbox"] / "early.txt").exists()
+    assert events[-1] == {"done": True, "more": False, "plan": True}
+    assert "PLAN MODE is on" in seen[0][-1]["content"] and "PLAN MODE" in seen[1][-1]["content"]
+    # approved: the next request builds, and is no longer told to only plan
+    seen2, deltas2 = _scripted([("tool", "write_file", {"path": "index.html", "content": "<h1>hi</h1>"})], [("t", "Built.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas2)
+    events = _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "Approved. Build it as planned."}))
+    assert [e["result"]["ok"] for e in events if "result" in e] == [True] and "plan" not in events[-1]
+    assert "PLAN MODE" not in seen2[0][-1]["content"] and (tmp_path / "sandboxes" / made["sandbox"] / "index.html").exists()
+
+
+SMOKE = """
+const base = process.env.BASE_URL; let failed = 0;
+const check = async (name, fn) => { try { await fn(); console.log('PASS ' + name); } catch (e) { failed++; console.log('FAIL ' + name + ': ' + e.message); } };
+(async () => {
+  await check('the page answers', async () => { const r = await fetch(base + '/index.html'); if (r.status !== 200) throw new Error('status ' + r.status); });
+  await check('the page has its heading', async () => { const t = await (await fetch(base + '/index.html')).text(); if (!t.includes('WANTED')) throw new Error('heading missing'); });
+  process.exit(failed ? 1 : 0);
+})();
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_the_agent_tests_what_it_built_and_cannot_finish_untested(signed_in, monkeypatch):
+    monkeypatch.setenv("SANDBOX", "local")
+
+    async def no_browser(box, left):
+        return "no browser in this test"
+
+    monkeypatch.setattr(ft.verify, "ready", no_browser)
+    seen, deltas = _scripted(
+        [("tool", "test", {})],                                                             # nothing running yet
+        [("tool", "write_file", {"path": "index.html", "content": "<h1>Hello</h1>"}), ("tool", "preview", {"command": SERVE}), ("tool", "verify", {})],
+        [("tool", "test", {})],                                                             # no tests written yet
+        [("t", "Done.")],                                                                   # says so untested: not accepted
+        [("tool", "write_file", {"path": "tests/smoke.cjs", "content": SMOKE}), ("tool", "test", {})],
+        [("tool", "edit_file", {"path": "index.html", "old": "Hello", "new": "WANTED"}), ("tool", "test", {"note": "after the fix"})],
+        [("t", "Built. 2 of 2 tests pass.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    try:
+        events = _lines(signed_in.post(f"/api/apps/{made['id']}/turn", json={"model": "fable-5.2", "text": "A page"}))
+    finally:
+        subprocess.run(["pkill", "-f", "http.server 3000"])
+    by_call = {e["call"]["id"]: e["call"]["name"] for e in events if "call" in e}
+    tests = [e["result"] for e in events if "result" in e and by_call[e["result"]["id"]] == "test"]
+    assert "Start the app with preview" in tests[0]["tail"] and "There is no tests/smoke.cjs yet" in tests[1]["tail"]
+    assert not tests[2]["ok"] and "1 passed, 1 failed" in tests[2]["tail"] and "FAIL the page has its heading: heading missing" in tests[2]["tail"]
+    assert tests[3]["ok"] and "2 passed, 0 failed" in tests[3]["tail"]
+    shown = [e["tests"] for e in events if "tests" in e]
+    assert [(t["passed"], t["failed"]) for t in shown] == [(1, 1), (2, 0)] and shown[0]["rows"][1] == {"ok": False, "name": "the page has its heading: heading missing"}
+    assert any("has not tested its work" in e.get("note", "") for e in events) and events[-1]["done"]
+    kept = signed_in.get(f"/api/projects/{made['id']}").json()
+    assert kept["tested"]["passed"] == 2 and kept["tested"]["failed"] == 0 and kept["untested"] is False and "_tests" not in kept
+
+
+@needs_git
+def test_a_review_is_a_second_model_reading_what_changed(signed_in, monkeypatch):
+    monkeypatch.setenv("SANDBOX", "local")
+    seen, deltas = _scripted([("tool", "write_file", {"path": "app.js", "content": "const total = price * qty\nconsole.log(totl)\n"})], [("t", "Built.")],
+                             [("t", "Rebuilt.")])
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    made = signed_in.post("/api/apps").json()
+    base = f"/api/apps/{made['id']}"
+    _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "A total calculator"}))
+    assert signed_in.post(f"{base}/review", json={"model": "fable-5.2"}).status_code == 400          # not by the model that built it
+    assert signed_in.post(f"{base}/review", json={"model": "nope"}).status_code == 400
+    asked = []
+
+    async def reviewer(model, messages, tools=True):
+        asked.append((model, messages, tools))
+        yield ("t", "1. app.js:2 logs `totl`, which is not defined: the page throws on load. Use `total`.")
+        yield ("usage", 500, 40)
+        yield ("end", "stop")
+
+    monkeypatch.setattr(ft, "_agent_deltas", reviewer)
+    events = _lines(signed_in.post(f"{base}/review", json={"model": "sol-6.2"}))
+    model, messages, tools = asked[0]
+    assert model == "cx/gpt-6.2-sol" and tools is False and "real bugs only" in messages[0]["content"]
+    assert "A total calculator" in messages[1]["content"] and "+console.log(totl)" in messages[1]["content"]
+    assert events[-1]["done"] and events[-1]["findings"] is True and "totl" in events[-1]["text"]
+    kept = signed_in.get(f"/api/projects/{made['id']}").json()
+    assert kept["meter"]["models"]["Sol 6.2"] == {"in": 500, "out": 40, "credits": 1350, "answers": 1} and len(kept["reviewed"]) == 12
+    assert len(kept["chat"]) == 4                                                                   # the conversation is as the builder left it
+    # with nothing changed since, there is nothing to review, and no model is asked
+    events = _lines(signed_in.post(f"{base}/review", json={"model": "sol-6.2"}))
+    assert events[-1] == {"done": True, "findings": False, "nothing": True} and len(asked) == 1
+
+    async def content(model, messages, tools=True):
+        yield ("t", "No bugs found.")
+        yield ("end", "stop")
+
+    monkeypatch.setattr(ft, "_agent_deltas", deltas)
+    _lines(signed_in.post(f"{base}/turn", json={"model": "fable-5.2", "text": "x"}))
+    signed_in.post(f"/api/apps/{made['id']}/restore", json={"step": next(iter(kept["snapshots"]))})
+    monkeypatch.setattr(ft, "_agent_deltas", content)
+    assert _lines(signed_in.post(f"{base}/review", json={"model": "astra-6.2"}))[-1]["nothing"] is True  # a restore to the same files changes nothing
